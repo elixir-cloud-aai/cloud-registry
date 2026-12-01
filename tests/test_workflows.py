@@ -316,8 +316,10 @@ def test_release_notifies_pubgrade() -> None:
     """The release registers the tagged image at Pubgrade, if configured.
 
     `notify` runs after `publish` (which tags the image `X.Y.Z`), only if
-    `PUBGRADE_URL` is set (job-level, so that releases without Pubgrade wait
-    for no approval), in the `release` environment, without permissions,
+    both `PUBGRADE_URL` (an organization variable, so it alone gates
+    nothing) and `PUBGRADE_REPOSITORY_ID` are set (job-level, so that
+    releases of unregistered repositories wait for no approval), in the
+    `release` environment, without permissions,
     and its failures show (no `continue-on-error`). It registers the image
     that `publish` tags, without `docker.io/`. Nothing waits for it.
     """
@@ -326,7 +328,9 @@ def test_release_notifies_pubgrade() -> None:
     job = jobs["notify"]
     assert job["name"] == "Notify Pubgrade"
     assert sorted(job["needs"]) == ["prepare", "publish"]
-    assert job["if"] == "vars.PUBGRADE_URL != ''"
+    assert job["if"] == (
+        "vars.PUBGRADE_URL != '' && vars.PUBGRADE_REPOSITORY_ID != ''"
+    )
     assert job["runs-on"] == "ubuntu-latest"
     assert job["timeout-minutes"] == 10
     assert job["environment"] == "release"
