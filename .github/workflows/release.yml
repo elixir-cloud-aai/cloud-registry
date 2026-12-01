@@ -11,8 +11,8 @@
 # charts" in `docs/operations.md`), then register the tagged image at
 # Pubgrade, if the variables `PUBGRADE_URL` and `PUBGRADE_REPOSITORY_ID`
 # are set (`notify`).
-# `push`, `publish` and `notify` each need approval in the `release`
-# environment. Re-running all jobs builds, scans, signs and
+# `push` and `publish` (and `notify`, if it runs) each need approval in the
+# `release` environment. Re-running all jobs builds, scans, signs and
 # tags a new digest (and packages the chart again), unless the GitHub
 # release is published already: then `publish` fails before it attests,
 # signs or tags anything (the release needs a new patch version);

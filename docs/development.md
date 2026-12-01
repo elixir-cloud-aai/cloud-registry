@@ -320,13 +320,17 @@ settings:
 the organization sees it. The job `Notify Pubgrade` is skipped unless both
 `PUBGRADE_URL` and `PUBGRADE_REPOSITORY_ID` are set, i.e. until the
 repository is registered at Pubgrade (and in forks, which have neither), so
-releases don't wait for its approval. Set both as organization or repository
-variables, not in the `release` environment: a job's condition is evaluated
-before the job enters its environment, so a variable there doesn't switch
-the job on. Once both are set, the job waits for an approval in the
-`release` environment, like pushing and publishing, and fails if the token
-is missing or a setting is invalid: the identifier and the token may only
-hold letters, digits, `.`, `~` and `-` (as Pubgrade issues them).
+releases don't wait for its approval. Set `PUBGRADE_URL` as an organization
+or repository variable and `PUBGRADE_REPOSITORY_ID` as a repository variable
+(never for the organization, which would switch the job on in every
+repository), and neither in the `release` environment: a job's condition is
+evaluated before the job enters its environment, so a variable there doesn't
+switch the job on (and one of the same name there would override the
+organization or repository value within the job). Once both are set, the job
+waits for an approval in the `release` environment, like pushing and
+publishing, and fails if the token is missing or a setting is invalid: the
+identifier and the token may only hold letters, digits, `.`, `~` and `-` (as
+Pubgrade issues them).
 
 If only this job fails or is rejected, the release is published all the
 same: don't release a new version for it. Re-running the job notifies the

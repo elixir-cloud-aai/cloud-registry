@@ -14,11 +14,12 @@
 #
 # See https://trivy.dev/latest/docs/configuration/filtering/#trivyignoreyaml
 vulnerabilities:
-  # In the Debian layer of the FOCA base image (`elixircloud/foca:0.22.0`,
-  # built 2026-11-09); images of FOCA 0.23.0 have the fix. The image build
-  # needs the base image to have the locked FOCA release, so the fix comes
-  # with a rebuilt FOCA 0.22 image or the move to FOCA 0.23 (breaking:
-  # issuer-namespaced subjects)
+  # In the Debian layer of the FOCA base image pinned in `Dockerfile`
+  # (`elixircloud/foca:0.22.0-py3.13@sha256:bf02db11...`); images of FOCA
+  # 0.23.0 have the fix. The image build needs the base image to have the
+  # locked FOCA release, so the fix comes with a rebuilt FOCA 0.22 image or
+  # the move to FOCA 0.23 (breaking: issuer-namespaced subjects). Remove
+  # this entry when the base image moves to one with the fix
   - id: CVE-2026-124851
     purls: ["pkg:deb/debian/libzstd1@1.5.7%2Bdfsg-1"]
     statement: >-
