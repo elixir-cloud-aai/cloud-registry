@@ -356,6 +356,62 @@ def test_release_notifies_pubgrade() -> None:
         assert "notify" not in ([needs] if isinstance(needs, str) else needs), job_id
 
 
+@pytest.mark.parametrize("latest", [True, False])
+def test_release_tag_image_runs(tmp_path: Path, latest: bool) -> None:
+    """The image tag that `notify` registers is the one `publish` creates.
+
+    Runs the script of the step `Tag image` with a stand-in for `docker`
+    that records its arguments (and reports the expected digest for each
+    tag), so that the test checks the tags the script creates, not its
+    text. The release tag is `${IMAGE_NAME}:${VERSION}`, which `notify`
+    registers without `docker.io/` (`test_release_notifies_pubgrade`).
+
+    Args:
+        tmp_path: The working directory of the step.
+        latest: Whether the release is also tagged `latest`.
+    """
+    bash = shutil.which("bash")
+    assert bash and shutil.which("jq")
+    steps = _load(WORKFLOWS / "release.yml")["jobs"]["publish"]["steps"]
+    script = {step["name"]: step for step in steps}["Tag image"]["run"]
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log = tmp_path / "docker.log"
+    stub = bin_dir / "docker"
+    stub.write_text(
+        "#!/usr/bin/env bash\n"
+        f'echo "$*" >> "{log}"\n'
+        '[[ "$3" == "inspect" ]] && printf \'{"digest": "%s"}\' "$EXPECTED"\n'
+        "exit 0\n"
+    )
+    stub.chmod(0o755)
+    image = "docker.io/elixircloud/cloud-registry"
+    result = subprocess.run(  # noqa: S603 (fixed arguments, no shell)
+        [bash, "--noprofile", "--norc", "-e", "-c", script],
+        capture_output=True,
+        text=True,
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+            "IMAGE_NAME": image,
+            "VERSION": "1.2.3",
+            "DIGEST": DIGEST,
+            "EXPECTED": DIGEST,
+            "LATEST": "true" if latest else "false",
+        },
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    created = [
+        line.split()[4]
+        for line in log.read_text().splitlines()
+        if line.startswith("buildx imagetools create ")
+    ]
+    expected = [f"{image}:1.2.3"] + ([f"{image}:latest"] if latest else [])
+    assert created == expected
+
+
 def test_release_notify_pin_comment() -> None:
     """The pin of Pubgrade's action names its release (`# vX.Y.Z`).
 
