@@ -13,4 +13,16 @@
 #       expired_at: 2027-01-31
 #
 # See https://trivy.dev/latest/docs/configuration/filtering/#trivyignoreyaml
-vulnerabilities: []
+vulnerabilities:
+  # In the Debian layer of the FOCA base image pinned in `Dockerfile`
+  # (`elixircloud/foca:0.22.0-py3.13@sha256:bf02db11...`); images of FOCA
+  # 0.23.0 have the fix. The image build needs the base image to have the
+  # locked FOCA release, so the fix comes with a rebuilt FOCA 0.22 image or
+  # the move to FOCA 0.23 (breaking: issuer-namespaced subjects). Remove
+  # this entry when the base image moves to one with the fix
+  - id: CVE-2026-124851
+    purls: ["pkg:deb/debian/libzstd1@1.5.7%2Bdfsg-1"]
+    statement: >-
+      libzstd1 is a dependency of the base image's system packages; the app
+      does not use zstd. Accepted until the base image is updated
+    expired_at: 2026-12-31
