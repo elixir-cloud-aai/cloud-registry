@@ -16,6 +16,60 @@ subjects). Their steps for the config, the deployment and clients still apply.
 
 ## From 1.0.0rc2
 
+**FOCA 0.23: user identifiers.** The app now builds on FOCA 0.23 (see [FOCA's
+migration guide](https://foca.readthedocs.io/en/v0.23.0/migration-0.23/)),
+which namespaces the identifiers of users by issuer also if only one issuer
+is trusted (see [User identifiers](configuration.md#user-identifiers)), e.g.,
+`https://login.example.org/oidc/|abc123` instead of `abc123`. Before, a
+deployment that trusts a single issuer stored its users bare: their roles on
+services, roles granted via the permissions API, the service types they
+added, the services they registered (for the [limit of services per
+user](configuration.md#services-per-user)), their display names, the
+[invitations](access-control.md#invitations) they created or accepted, and
+their [failed operations](api.md#failed-operations). These then no longer
+match them. Choose one of these before you upgrade:
+
+- **Recommended for existing deployments:** keep the subjects of the issuer
+  bare (`namespace: ""`), so that nothing needs to be migrated and user
+  identifiers don't change:
+
+    ```yaml
+    security:
+        auth:
+            issuers:
+                - issuer: https://login.example.org/oidc/
+                  namespace: ""
+    ```
+
+- **Otherwise:** upgrade with the default (or a `namespace` of the issuer's
+  own), then namespace the stored identifiers with the app's migration right
+  after the rollout, as described for [several token
+  issuers](#several-token-issuers) (`python -m
+  cloud_registry.namespace_subjects <namespace>`; the argument is the
+  namespace, by default the issuer). Users who gave owners their identifier
+  (`userId` of `GET /me`) must give the namespaced one from then on.
+
+Also check:
+
+- Overlays whose configured rules (`security.access_control.policies`) name
+  bare users (e.g., `[g, "user:abc123", ...]`): the app refuses to start
+  while the issuer namespaces its subjects; namespace them, or keep the
+  subjects bare. The base config names no users.
+- Clients and scripts of the endpoints for managing roles and of FOCA's
+  [permissions API](operations.md#permissions-api) name users as `GET /me`
+  returns them; bare users then apply to nobody.
+- The permissions API rejects invalid rules, identifiers and pages with the
+  invalid fields in `errors` (with `type` and `code` `invalid-request`, as
+  the registry's own endpoints), instead of a plain `400 Bad Request` with
+  only a `detail`.
+- Values with a final line break are refused (`400`, `pattern-mismatch`) by
+  parameters and fields with a `pattern` ending in `$`, e.g., page tokens
+  (`pageToken`), whose `detail` is now FOCA's.
+
+The image no longer has the `libzstd1` finding (CVE-2026-124851) of the FOCA
+0.22.0 base image. The size limit of request bodies
+(`server.max_content_length`, 1 MiB) stays as it is.
+
 **Sync now:** [syncs that users start](api.md#synced-services) (`PUT
 /services/{serviceId}/sync`) fetch each service at most once a minute; sooner,
 they return `429 Too Many Requests` with `Retry-After`, without a fetch. Clients
@@ -564,10 +618,14 @@ list must add the new rules `add-service-types` and `list-approvals` (see
 
 ## Several token issuers
 
-Trusting a second token issuer (see [Several token
-issuers](configuration.md#several-token-issuers)) namespaces the
-identifiers of users by issuer, also those of the issuer trusted so far,
-unless its subjects are kept bare. Stored identifiers of its users (their
+Since FOCA 0.23 (see [From 1.0.0rc2](#from-100rc2)), the identifiers of
+users are namespaced by issuer also with a single trusted issuer, so trusting
+a second token issuer (see [Several token
+issuers](configuration.md#several-token-issuers)) changes nothing for an
+issuer trusted so far that namespaces its subjects. For one that keeps them
+bare (`namespace: ""`), and for subjects stored bare before (e.g., by
+versions on FOCA 0.22, or on the upgrade to FOCA 0.23), the following
+applies. Stored identifiers of its users (their
 roles on services, roles granted via the permissions API, the service
 types they added, the services they registered (for the [limit of services
 per user](configuration.md#services-per-user)), their display names, the
@@ -588,8 +646,8 @@ they are accepted, as their creators seem to be no longer owners):
   counts what is stored, so its numbers can differ: configured rules are those
   that the running app stored. It doesn't check the config as startup does,
   either. The migration, also with `--dry-run`, refuses to run on a database of
-  a version before 1.0.0rc2, while the config trusts a single issuer, or keeps
-  the subjects of an issuer bare:
+  a version before 1.0.0rc2, or while the config keeps the subjects of an
+  issuer bare:
 
   ```bash
   kubectl exec deploy/cloud-registry -- \
