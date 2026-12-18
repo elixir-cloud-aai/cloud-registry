@@ -27,9 +27,11 @@ from cloud_registry.service_models.custom_config import (
     ServiceInfoConfig,
 )
 from cloud_registry.utils import get_collection, now
-from tests.conftest import _CONNECT, ADMIN, USER, make_headers
+from tests.conftest import _CONNECT, ADMIN, USER, make_headers, user_id
 
 BASE = "/ga4gh/registry/v1"
+# A user whom tests make a maintainer
+ERIN = user_id("erin@example.org")
 URL = "https://tes.example.org/ga4gh/tes/v1"
 TYPE = {"group": "org.ga4gh", "artifact": "tes", "version": "1.1.0"}
 SERVICE: dict[str, Any] = {
@@ -44,7 +46,7 @@ INFO: dict[str, Any] = {
     "id": "org.example.tes",
     **{key: value for key, value in SERVICE.items() if key != "url"},
 }
-OTHER = "bob@example.org"
+OTHER = user_id("bob@example.org")
 Serve = Callable[[object], list[str]]
 
 
@@ -300,16 +302,14 @@ def test_turn_on(client: FlaskClient, serve: Serve) -> None:
     assert not {SYNC, "sync"} & set(get_service(client, identifier))
 
 
-@pytest.mark.parametrize(
-    "user", [ADMIN, "erin@example.org"], ids=["admin", "maintainer"]
-)
+@pytest.mark.parametrize("user", [ADMIN, ERIN], ids=["admin", "maintainer"])
 def test_who_turns_on(client: FlaskClient, serve: Serve, user: str) -> None:
     """Maintainers and admins can turn it on and off."""
     serve(INFO)
     identifier = register(client)
     assert (
         client.put(
-            f"{BASE}/services/{identifier}/permissions/users/erin@example.org",
+            f"{BASE}/services/{identifier}/permissions/users/{ERIN}",
             json={"role": "maintainer"},
             headers=make_headers(),
         ).status_code
@@ -547,16 +547,14 @@ def test_sync_now_after_gap(
     assert sync_now(client, service_id).status_code == 429
 
 
-@pytest.mark.parametrize(
-    "user", [ADMIN, "erin@example.org"], ids=["admin", "maintainer"]
-)
+@pytest.mark.parametrize("user", [ADMIN, ERIN], ids=["admin", "maintainer"])
 def test_sync_now_gap_for_all_users(
     client: FlaskClient, serve: Serve, service_id: str, gap: timedelta, user: str
 ) -> None:
     """The minimum time holds per service, whoever starts the sync."""
     assert (
         client.put(
-            f"{BASE}/services/{service_id}/permissions/users/erin@example.org",
+            f"{BASE}/services/{service_id}/permissions/users/{ERIN}",
             json={"role": "maintainer"},
             headers=make_headers(),
         ).status_code

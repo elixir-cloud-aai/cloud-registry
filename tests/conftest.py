@@ -69,8 +69,34 @@ ISSUER = "https://login.example.org/oidc/"
 # issuers (subjects namespaced by issuer); it releases no groups, so that its
 # users can't be admins
 ISSUER2 = "https://login.other.example.org/"
-USER = "alice@example.org"
-ADMIN = "admin@example.org"
+# Separator of namespaced subjects (FOCA's `NAMESPACE_SEPARATOR`)
+SEPARATOR = "|"
+
+
+def user_id(subject: str, issuer: str = ISSUER) -> str:
+    """Get the identifier of a user, namespaced by the issuer.
+
+    FOCA namespaces the subjects (`sub` claim) of each trusted issuer by the
+    issuer (`<issuer>|<sub>`), unless the issuer keeps them bare
+    (`namespace: ""`).
+
+    Args:
+        subject: Subject of the user (`sub` claim).
+        issuer: Issuer of the user's tokens.
+
+    Returns:
+        User identifier, as the app stores and returns it.
+    """
+    return f"{issuer}{SEPARATOR}{subject}"
+
+
+# Subjects (`sub` claims) of alice and an admin, and their identifiers
+# (namespaced by the issuer, see `user_id()`); requests are made with
+# identifiers (cf. `make_headers()`)
+USER_SUBJECT = "alice@example.org"
+ADMIN_SUBJECT = "admin@example.org"
+USER = user_id(USER_SUBJECT)
+ADMIN = user_id(ADMIN_SUBJECT)
 # Opt-in role of admins (admin mode; FOCA's role name, as in
 # `opt_in_roles` of the base config), and the header that asks for it
 ADMIN_ROLE = "admin"
@@ -84,19 +110,20 @@ ADMIN_GROUP = "urn:example:group:registry-admins#login.example.org"
 # Group of a team, whose members are users (for roles granted to groups)
 TEAM_GROUP = "urn:example:group:registry-team#login.example.org"
 # Group memberships and display names the identity provider returns as user
-# info, not in access tokens (`userinfo_claims` of the test overlay)
+# info, not in access tokens (`userinfo_claims` of the test overlay), by the
+# users' identifiers namespaced by `ISSUER` (whose user info has them)
 GROUPS = {
     USER: [TEAM_GROUP],
     ADMIN: [ADMIN_GROUP],
-    "erin@example.org": [TEAM_GROUP],
-    "bob@example.org": ["urn:example:group:registry#login.example.org"],
+    user_id("erin@example.org"): [TEAM_GROUP],
+    user_id("bob@example.org"): ["urn:example:group:registry#login.example.org"],
 }
 NAMES = {
     USER: "Alice Example",
     ADMIN: "Admin Example",
-    "bob@example.org": "Bob Example",
+    user_id("bob@example.org"): "Bob Example",
     # blank names are not stored
-    "dave@example.org": " ",
+    user_id("dave@example.org"): " ",
 }
 KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 # URI of a MongoDB to test against instead of mongomock (see above)
@@ -277,9 +304,10 @@ def mock_get(
             sub = claims["sub"]
             if issuer != ISSUER:
                 return MockResponse({"sub": sub, GROUP_CLAIM: []})
-            userinfo = {"sub": sub, GROUP_CLAIM: GROUPS.get(sub, [])}
-            if sub in NAMES:
-                userinfo["name"] = NAMES[sub]
+            user = user_id(sub)
+            userinfo = {"sub": sub, GROUP_CLAIM: GROUPS.get(user, [])}
+            if user in NAMES:
+                userinfo["name"] = NAMES[user]
             return MockResponse(userinfo)
     raise auth.requests.ConnectionError(f"Unexpected request in tests: {url}")
 
@@ -297,7 +325,9 @@ def make_headers(
     (cf. `roles`).
 
     Args:
-        user: User identifier (`sub` claim).
+        user: User identifier: namespaced by `issuer` (cf. `user_id()`), whose
+            subject is the `sub` claim, or else the `sub` claim itself
+            (e.g., for issuers that keep their subjects bare).
         key: Key that signs the token.
         typ: Type of the token (`typ` header), `at+jwt` for access tokens
             (RFC 9068); `None` for no type.
@@ -313,7 +343,7 @@ def make_headers(
     token = jwt.encode(
         {
             "aud": AUDIENCE,
-            "sub": user,
+            "sub": user.removeprefix(f"{issuer}{SEPARATOR}"),
             "scope": "openid groups",
             "iss": issuer,
             "iat": now,

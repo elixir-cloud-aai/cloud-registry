@@ -1,10 +1,11 @@
-"""Tests for deployments that trust several token issuers.
+"""Tests for deployments that trust several token issuers, and upgrades.
 
-With several trusted issuers, FOCA namespaces subjects by issuer
-(`<namespace>|<sub>`; by default, the namespace is the issuer), so that equal
-subjects of different issuers are different users. The tests use the issuers
-of the mocked identity providers (`ISSUER`, `ISSUER2`, see
-`tests/conftest.py`).
+FOCA namespaces subjects by issuer (`<namespace>|<sub>`; by default, the
+namespace is the issuer), so that equal subjects of different issuers are
+different users; since FOCA 0.23 also with a single trusted issuer, unless it
+keeps them bare (`namespace: ""`). The upgrade tests start from subjects
+stored bare. The tests use the issuers of the mocked identity providers
+(`ISSUER`, `ISSUER2`, see `tests/conftest.py`).
 """
 
 from pathlib import Path
@@ -15,12 +16,26 @@ from flask.testing import FlaskClient
 import pytest
 
 from cloud_registry.namespace_subjects import namespace_subjects
-from tests.conftest import ADMIN, ISSUER, ISSUER2, USER, make_headers
+from tests.conftest import (
+    ADMIN,
+    ISSUER,
+    ISSUER2,
+    USER,
+    USER_SUBJECT,
+    make_headers,
+    user_id,
+)
 from tests.test_access_control import BASE, _create_app, _service, register
 
 ALICE = USER
 # Alice of the second issuer: another user, with the same `sub` claim
-ALICE2 = f"{ISSUER2}|{ALICE}"
+ALICE2 = user_id(USER_SUBJECT, ISSUER2)
+# Overlay trusting the first issuer only, keeping its subjects bare
+# (`namespace: ""`), as FOCA did before 0.23 for a single trusted issuer: the
+# subjects that deployments stored before
+BARE: dict[str, Any] = {
+    "security": {"auth": {"issuers": [{"issuer": ISSUER, "namespace": ""}]}}
+}
 # Overlay trusting both issuers; the first one keeps its subjects bare
 # (`namespace: ""`), so that subjects stored before stay valid
 TWO_ISSUERS: dict[str, Any] = {
@@ -34,7 +49,7 @@ def _alice2() -> dict[str, str]:
     Returns:
         Request headers.
     """
-    return make_headers(ALICE, issuer=ISSUER2)
+    return make_headers(ALICE2, issuer=ISSUER2)
 
 
 def _update(client: FlaskClient, service_id: str, headers: dict[str, str]) -> int:
@@ -209,7 +224,7 @@ def test_upgrade_bare_namespace(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, app_env: None
 ) -> None:
     """Adding an issuer keeps stored users of the first one (`namespace: ""`)."""
-    client = _create_app(monkeypatch, tmp_path)
+    client = _create_app(monkeypatch, tmp_path, BARE)
     service_id = register(client, ALICE)
     client = _create_app(monkeypatch, tmp_path, TWO_ISSUERS)
     assert _update(client, service_id, make_headers(ALICE)) == 200
@@ -225,7 +240,7 @@ def test_upgrade_namespaced(
     it (`python -m cloud_registry.namespace_subjects`), they keep them, also
     their roles on services and the service types they added.
     """
-    client = _create_app(monkeypatch, tmp_path)
+    client = _create_app(monkeypatch, tmp_path, BARE)
     service_id = register(client, ALICE)
     namespaced = {"security": {"auth": {"issuers": [ISSUER, ISSUER2]}}}
     client = _create_app(monkeypatch, tmp_path, namespaced)
@@ -236,6 +251,44 @@ def test_upgrade_namespaced(
     # running instances reload the rules (`mark_changed()`)
     assert _update(client, service_id, make_headers(ALICE)) == 200
     me = client.get(f"{BASE}/me", headers=make_headers(ALICE)).get_json()
-    assert me["userId"] == f"{ISSUER}|{ALICE}"
+    assert me["userId"] == ALICE
     assert {"serviceId": service_id, "role": "owner"} in me["services"]
     assert _update(client, service_id, _alice2()) == 403
+
+
+def test_upgrade_single_issuer_bare(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, app_env: None
+) -> None:
+    """A single issuer with `namespace: ""` keeps the users stored before.
+
+    Before FOCA 0.23, subjects of a single trusted issuer were bare; keeping
+    them bare needs nothing else.
+    """
+    client = _create_app(monkeypatch, tmp_path, BARE)
+    service_id = register(client, ALICE)
+    client = _create_app(monkeypatch, tmp_path, BARE)
+    assert _update(client, service_id, make_headers(ALICE)) == 200
+    me = client.get(f"{BASE}/me", headers=make_headers(ALICE)).get_json()
+    assert me["userId"] == USER_SUBJECT
+
+
+def test_upgrade_single_issuer_namespaced(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, app_env: None
+) -> None:
+    """A single issuer namespaces its subjects, after the migration too.
+
+    Since FOCA 0.23, subjects of a single trusted issuer are namespaced
+    unless it keeps them bare: users stored bare lose their roles until the
+    migration namespaces them.
+    """
+    client = _create_app(monkeypatch, tmp_path, BARE)
+    service_id = register(client, ALICE)
+    client = _create_app(monkeypatch, tmp_path)
+    assert _update(client, service_id, make_headers(ALICE)) == 403
+    with client.application.app_context():
+        counts = namespace_subjects(ISSUER)
+    assert counts["rules"] == 1
+    assert _update(client, service_id, make_headers(ALICE)) == 200
+    me = client.get(f"{BASE}/me", headers=make_headers(ALICE)).get_json()
+    assert me["userId"] == ALICE
+    assert {"serviceId": service_id, "role": "owner"} in me["services"]

@@ -36,17 +36,18 @@ from tests.conftest import (
     USER,
     invalid_fields,
     make_headers,
+    user_id,
 )
 from tests.mock_data import DB
 
 BASE = "/ga4gh/registry/v1"
 # Another user than `USER`
-OTHER = "bob@example.org"
+OTHER = user_id("bob@example.org")
 # Users without groups (cf. `GROUPS` of `tests.conftest`), and a member of
 # `TEAM_GROUP` who isn't `USER`
-MAINTAINER = "carol@example.org"
-NOBODY = "dave@example.org"
-MEMBER = "erin@example.org"
+MAINTAINER = user_id("carol@example.org")
+NOBODY = user_id("dave@example.org")
+MEMBER = user_id("erin@example.org")
 TYPES = f"{BASE}/services/types"
 TES = {"group": "org.ga4gh", "artifact": "tes", "version": "1.1.0"}
 WES = {"group": "org.ga4gh", "artifact": "wes", "version": "1.1.0"}

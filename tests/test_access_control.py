@@ -53,6 +53,7 @@ from tests.conftest import (
     TEAM_GROUP,
     USER,
     make_headers,
+    user_id,
 )
 
 BASE = "/ga4gh/registry/v1"
@@ -66,8 +67,8 @@ SERVICE: dict[str, Any] = {
 # Users: alice (owner of services she registers, member of the team group),
 # bob (member of another group), carol (no name in user info), dave (blank
 # name), erin (member of the team group), and an admin
-ALICE, BOB, CAROL = USER, "bob@example.org", "carol@example.org"
-DAVE, ERIN = "dave@example.org", "erin@example.org"
+ALICE, BOB, CAROL = USER, user_id("bob@example.org"), user_id("carol@example.org")
+DAVE, ERIN = user_id("dave@example.org"), user_id("erin@example.org")
 # Group of bob, which alice is not a member of
 OTHER_GROUP = GROUPS[BOB][0]
 
@@ -1018,6 +1019,11 @@ def test_admin_via_permissions_api(client: FlaskClient) -> None:
     rule = {"policy_type": "g", "rule": {"v0": f"user:{CAROL}", "v1": "admin"}}
     response = client.post(PERMISSIONS_API, json=rule, headers=headers(ADMIN))
     assert response.status_code == 400
+    # the invalid field, as for the registry's own endpoints (FOCA 0.23)
+    assert response.mimetype == "application/json"
+    assert [
+        (error["pointer"], error["code"]) for error in response.get_json()["errors"]
+    ] == [("#/rule/v1", "opt-in-role")]
     me_carol = me(client, CAROL)
     assert (me_carol["admin"], me_carol["adminAvailable"]) == (False, False)
     assert update(client, service_id, CAROL) == 403
@@ -1437,10 +1443,9 @@ def test_users_and_groups_distinct(client: FlaskClient) -> None:
     assert grant(client, service_id, user, "owner") == 200
     assert update(client, service_id, ERIN) == 403
     assert group_permissions(client, service_id) == []
-    assert permissions(client, service_id) == [
-        (ALICE, "owner"),
-        (f"group:{TEAM_GROUP}", "owner"),
-    ]
+    assert permissions(client, service_id) == sorted(
+        [(ALICE, "owner"), (f"group:{TEAM_GROUP}", "owner")]
+    )
     assert revoke_group(client, service_id, TEAM_GROUP) == 404
 
 

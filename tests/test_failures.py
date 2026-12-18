@@ -32,7 +32,7 @@ from cloud_registry.service_models.custom_config import (
     FailuresConfig,
 )
 from cloud_registry.utils import get_collection, now
-from tests.conftest import ADMIN, USER, make_headers
+from tests.conftest import ADMIN, USER, make_headers, user_id
 
 BASE = "/ga4gh/registry/v1"
 ENDPOINT = f"{BASE}/failures"
@@ -50,8 +50,8 @@ INFO: dict[str, Any] = {
     "id": "org.example.tes",
     **{key: value for key, value in SERVICE.items() if key != "url"},
 }
-OTHER = "bob@example.org"
-MAINTAINER = "erin@example.org"
+OTHER = user_id("bob@example.org")
+MAINTAINER = user_id("erin@example.org")
 Serve = Callable[[object], None]
 
 
@@ -539,11 +539,31 @@ def test_invalid_page(client: FlaskClient, query: dict[str, Any]) -> None:
     assert response.status_code == 400
 
 
+def test_page_token_line_break(client: FlaskClient) -> None:
+    """Tokens with a final line break fail the schema's pattern.
+
+    Its `$` matches at the end only (since FOCA 0.23), not before a final line
+    break.
+    """
+    response = client.get(
+        ENDPOINT,
+        query_string={"pageToken": f"1.{'0' * 24}\n"},
+        headers=make_headers(),
+    )
+    assert response.status_code == 400
+    assert isinstance(response.json, dict)
+    assert response.json["errors"] == [
+        {
+            "detail": f"Must match the pattern '^{PAGE_TOKEN.pattern}$'.",
+            "code": "pattern-mismatch",
+            "parameter": "pageToken",
+        }
+    ]
+
+
 @pytest.mark.parametrize(
     "token",
     [
-        # `$` of the schema's pattern also matches before a final line break
-        f"1.{'0' * 24}\n",
         # matches the pattern, but its time is after the year 9999
         f"{'9' * 15}.{'0' * 24}",
     ],
