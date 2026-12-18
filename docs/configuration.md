@@ -25,7 +25,8 @@ chart's `config` value), otherwise the app refuses to start:
   tokens, e.g., `https://login.example.org/oidc/`); tokens of other issuers
   are rejected (see [Authentication](access-control.md#authentication)).
   Usually one; for several, see [Several token
-  issuers](#several-token-issuers);
+  issuers](#several-token-issuers). The identifiers of their users are
+  namespaced by issuer (see [User identifiers](#user-identifiers));
 - `security.auth.audience`: the client IDs of the apps whose tokens are
   accepted (the `aud` claim, e.g., of the registry's front end), unless
   `security.auth.verify_audience` is `false`, which accepts tokens for any
@@ -138,17 +139,44 @@ FOCA's service clients (`security.auth.service_clients`,
 `security.auth.on_behalf_of_header`) are not supported; the app refuses to
 start with them (see [Access control](access-control.md#roles-on-services)).
 
+## User identifiers
+
+FOCA namespaces the identifiers of users (`sub`) by the issuer of their
+tokens, as `<namespace>|<sub>` (by default, the namespace is the issuer, for
+example, `https://login.example.org/oidc/|abc123`), also if only one issuer is
+trusted, so that trusting [another issuer](#several-token-issuers) later
+changes nothing about what is stored. The registry stores these identifiers
+for the owners and maintainers of services, the users who registered services
+or added service types, the users of invitations and failed operations, and
+the display names of users. `GET /me` returns the identifier (`userId`), which
+owners use to grant roles (see [Roles on
+services](access-control.md#roles-on-services)).
+
+An issuer can have a `namespace` of its own (for example, `ls`; it must not
+change later), or `namespace: ""`, which keeps the identifiers of its users bare
+(the `sub` claim), as FOCA did before 0.23 for a single trusted issuer. The
+empty namespace is meant for deployments that stored bare identifiers before
+(see [Upgrading](upgrading.md#from-100rc2)); FOCA's [migration
+guide](https://foca.readthedocs.io/en/v0.23.0/migration-0.23/#subjects-are-always-namespaced-by-issuer)
+says that it will be reconsidered for FOCA 1.0, so new deployments shouldn't
+use it:
+
+```yaml
+security:
+    auth:
+        issuers:
+            - issuer: https://login.example.org/oidc/
+              namespace: ""
+```
+
 ## Several token issuers
 
 Deployments can trust several token issuers, e.g., an institutional login
-besides a community one. Their users are then told apart by issuer: FOCA
-namespaces the identifiers of users (`sub`) by issuer, as
-`<namespace>|<sub>` (by default, the namespace is the issuer, e.g.,
-`https://login.example.org/oidc/|abc123`), so equal identifiers of
-different issuers are different users, also as owners and maintainers of
-services and as the users who added service types. `GET /me` returns the
-namespaced identifier (`userId`), which owners use to grant roles (see
-[Roles on services](access-control.md#roles-on-services)).
+besides a community one. Their users are told apart by issuer, as their
+identifiers are namespaced by issuer (see [User
+identifiers](#user-identifiers)): equal identifiers of different issuers are
+different users, also as owners and maintainers of services and as the users
+who added service types.
 
 Issuers can be listed with settings of their own (FOCA's `IssuerConfig`),
 which replace the global ones for their tokens: `namespace`, `audience`,

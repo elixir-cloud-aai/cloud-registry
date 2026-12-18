@@ -53,7 +53,9 @@ Rendering fails, as the app would refuse to start, unless each deployment sets:
 
 - the trusted token issuers (`config.security.auth.issuers`): URLs, or
   maps of the URL (`issuer`) and settings of the issuer (see [Several token
-  issuers](https://cloud-registry.readthedocs.io/en/latest/configuration/#several-token-issuers));
+  issuers](https://cloud-registry.readthedocs.io/en/latest/configuration/#several-token-issuers);
+  user identifiers are namespaced by issuer, see [User
+  identifiers](https://cloud-registry.readthedocs.io/en/latest/configuration/#user-identifiers));
 - the audience (`config.security.auth.audience`), unless
   `config.security.auth.verify_audience` is `false`, which accepts tokens for
   any audience, or each issuer is a map with an `audience` of its own;
@@ -959,6 +961,42 @@ for all changes; for Helm releases:
   where login is required for reads).
 - **Going back:** `helm rollback` needs the database of the earlier version, as
   it was.
+
+### To the next app version
+
+The app now builds on FOCA 0.23, which namespaces the identifiers of users by
+issuer also if only one issuer is trusted (see [User
+identifiers](https://cloud-registry.readthedocs.io/en/latest/configuration/#user-identifiers)).
+Users stored by earlier versions with a single issuer then lose their roles,
+unless you choose one of these (see [From
+1.0.0rc2](https://cloud-registry.readthedocs.io/en/latest/upgrading/#from-100rc2)
+for all changes):
+
+- **Keep the identifiers bare** (recommended for existing releases): give the
+  issuer `namespace: ""` in the values file before you upgrade:
+
+  ```yaml
+  config:
+    security:
+      auth:
+        issuers:
+          - issuer: https://login.example.org/oidc/
+            namespace: ""
+  ```
+
+- **Namespace the stored identifiers:** upgrade, then run the migration in a
+  pod of the app right after the rollout (first with `--dry-run`, which only
+  counts them; `deploy/cloud-registry` is the app Deployment of the release
+  `cloud-registry`, see [Names and labels](#names-and-labels) for others):
+
+  ```bash
+  kubectl exec deploy/cloud-registry -n <namespace> -- \
+    python -m cloud_registry.namespace_subjects https://login.example.org/oidc/
+  ```
+
+Values files whose `config.security.access_control.policies` name bare users
+(for example, `user:abc123`) must namespace them, or keep the identifiers bare:
+the app refuses to start otherwise.
 
 ## Probes
 

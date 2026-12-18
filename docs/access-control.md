@@ -187,8 +187,8 @@ while no rule lets them grant roles to users. More on the two rules of roles:
   groups. If the rule of groups is changed or removed, the app warns on
   startup of configured rules that still let owners do so.
 - `.../permissions/users/:user` doesn't match user identifiers with slashes:
-  with [several token issuers](configuration.md#several-token-issuers), those
-  of issuers whose namespace contains slashes (by default, the issuer URL).
+  those of issuers whose namespace contains slashes (by default, the issuer
+  URL; see [User identifiers](configuration.md#user-identifiers)).
   Keep the `*` to cover all users, or add a rule per such namespace (e.g.,
   `.../permissions/users/https:/*` for issuer URLs).
 
@@ -208,9 +208,9 @@ while no rule lets them grant roles to users. More on the two rules of roles:
   user](configuration.md#services-per-user)).
 - Owners can update (`PUT`) and delete (`DELETE`) their services, and grant
   other users the roles `owner` or `maintainer` on them, by their user
-  identifier (`sub` claim; `userId` of `GET /me`, with [several token
-  issuers](configuration.md#several-token-issuers) namespaced by issuer, as
-  `<namespace>|<sub>`: encode it in URLs, slashes may also be kept):
+  identifier (`userId` of `GET /me`: the `sub` claim, [namespaced by
+  issuer](configuration.md#user-identifiers) as `<namespace>|<sub>`, unless
+  the issuer keeps it bare; encode it in URLs, slashes may also be kept):
 
   ```bash
   curl -X PUT "http://localhost:8080/ga4gh/registry/v1/services/<id>/permissions/users/<user-id>" \
