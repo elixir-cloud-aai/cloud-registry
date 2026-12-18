@@ -986,7 +986,8 @@ for all changes):
 
 - **Namespace the stored identifiers:** upgrade, then run the migration in a
   pod of the app right after the rollout (first with `--dry-run`, which only
-  counts them):
+  counts them; `deploy/cloud-registry` is the app Deployment of the release
+  `cloud-registry`, see [Names and labels](#names-and-labels) for others):
 
   ```bash
   kubectl exec deploy/cloud-registry -n <namespace> -- \
