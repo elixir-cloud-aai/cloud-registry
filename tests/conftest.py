@@ -125,7 +125,9 @@ NAMES = {
     # blank names are not stored
     user_id("dave@example.org"): " ",
 }
-KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+# Signing key of the mocked identity providers (3072 bits, the minimum the
+# shared semgrep rules accept)
+KEY = rsa.generate_private_key(public_exponent=65537, key_size=3072)
 # URI of a MongoDB to test against instead of mongomock (see above)
 MONGODB_TEST_URI = os.environ.get("MONGODB_TEST_URI", "")
 # Class of the collections that the tests use, e.g., to patch their methods
