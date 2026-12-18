@@ -142,8 +142,8 @@ start with them (see [Access control](access-control.md#roles-on-services)).
 ## User identifiers
 
 FOCA namespaces the identifiers of users (`sub`) by the issuer of their
-tokens, as `<namespace>|<sub>` (by default, the namespace is the issuer, e.g.,
-`https://login.example.org/oidc/|abc123`), also if only one issuer is
+tokens, as `<namespace>|<sub>` (by default, the namespace is the issuer, for
+example, `https://login.example.org/oidc/|abc123`), also if only one issuer is
 trusted, so that trusting [another issuer](#several-token-issuers) later
 changes nothing about what is stored. The registry stores these identifiers
 for the owners and maintainers of services, the users who registered services
@@ -152,12 +152,14 @@ the display names of users. `GET /me` returns the identifier (`userId`), which
 owners use to grant roles (see [Roles on
 services](access-control.md#roles-on-services)).
 
-An issuer can have a `namespace` of its own (e.g., `ls`; it must not change
-later), or `namespace: ""`, which keeps the identifiers of its users bare
+An issuer can have a `namespace` of its own (for example, `ls`; it must not
+change later), or `namespace: ""`, which keeps the identifiers of its users bare
 (the `sub` claim), as FOCA did before 0.23 for a single trusted issuer. The
 empty namespace is meant for deployments that stored bare identifiers before
-(see [Upgrading](upgrading.md#from-100rc2)); FOCA will reconsider it for its
-1.0, so new deployments shouldn't use it:
+(see [Upgrading](upgrading.md#from-100rc2)); FOCA's [migration
+guide](https://foca.readthedocs.io/en/v0.23.0/migration-0.23/#subjects-are-always-namespaced-by-issuer)
+says that it will be reconsidered for FOCA 1.0, so new deployments shouldn't
+use it:
 
 ```yaml
 security:
