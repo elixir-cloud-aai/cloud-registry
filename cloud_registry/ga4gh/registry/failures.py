@@ -364,10 +364,11 @@ def _after(token: str) -> dict[str, Any]:
         identifiers, in the order of the pages.
 
     Raises:
-        foca.errors.InvalidFieldsProblem: The token is malformed (e.g., ends
-            in a line break, which the schema's pattern lets through), or its
-            time is out of range (after the year 9999); the problem details
-            don't quote it.
+        foca.errors.InvalidFieldsProblem: The token is malformed (requests
+            are checked against the schema's pattern before, which FOCA
+            matches at the end only since 0.23; checked again, so that the
+            token is parsed only if it matches), or its time is out of range
+            (after the year 9999); the problem details don't quote it.
     """
     if not PAGE_TOKEN.fullmatch(token):
         raise _invalid_page_token()

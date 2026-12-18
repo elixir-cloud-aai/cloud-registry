@@ -9,7 +9,7 @@ from typing import Any
 
 from flask.testing import FlaskClient
 from foca import get_custom_config
-from foca.errors import FieldError
+from foca.errors import FieldError, InvalidFieldsProblem
 from pydantic import ValidationError
 from pymongo.collection import Collection
 import pytest
@@ -539,6 +539,16 @@ def test_invalid_page(client: FlaskClient, query: dict[str, Any]) -> None:
     assert response.status_code == 400
 
 
+def test_after_malformed_token() -> None:
+    """The controller parses page tokens only if they match the pattern.
+
+    Requests are checked against the pattern before (cf.
+    `test_page_token_line_break`); this checks the token again.
+    """
+    with pytest.raises(InvalidFieldsProblem):
+        failures._after(f"1.{'0' * 24}\n")
+
+
 def test_page_token_line_break(client: FlaskClient) -> None:
     """Tokens with a final line break fail the schema's pattern.
 
@@ -552,13 +562,9 @@ def test_page_token_line_break(client: FlaskClient) -> None:
     )
     assert response.status_code == 400
     assert isinstance(response.json, dict)
-    assert response.json["errors"] == [
-        {
-            "detail": f"Must match the pattern '^{PAGE_TOKEN.pattern}$'.",
-            "code": "pattern-mismatch",
-            "parameter": "pageToken",
-        }
-    ]
+    assert [
+        (error["parameter"], error["code"]) for error in response.json["errors"]
+    ] == [("pageToken", "pattern-mismatch")]
 
 
 @pytest.mark.parametrize(

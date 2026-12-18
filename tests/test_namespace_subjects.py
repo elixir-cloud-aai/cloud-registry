@@ -34,6 +34,7 @@ from cloud_registry.namespace_subjects import (
     namespace_subjects,
 )
 from cloud_registry.utils import get_collection
+from tests.conftest import BARE as BARE_ISSUER
 from tests.conftest import ISSUER, ISSUER2
 from tests.mock_data import DB
 from tests.test_access_control import USERS_RULE_RC1, _create_app
@@ -467,8 +468,7 @@ def test_check_namespace_bare(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, app_env: None
 ) -> None:
     """With an issuer keeping subjects bare, there is nothing to namespace."""
-    bare = {"security": {"auth": {"issuers": [{"issuer": ISSUER, "namespace": ""}]}}}
-    client = _create_app(monkeypatch, tmp_path, bare)
+    client = _create_app(monkeypatch, tmp_path, BARE_ISSUER)
     with client.application.app_context(), pytest.raises(ValueError, match="bare"):
         check_namespace(ISSUER)
 

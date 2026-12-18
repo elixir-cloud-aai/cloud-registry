@@ -18,6 +18,7 @@ import pytest
 from cloud_registry.namespace_subjects import namespace_subjects
 from tests.conftest import (
     ADMIN,
+    BARE,
     ISSUER,
     ISSUER2,
     USER,
@@ -30,12 +31,6 @@ from tests.test_access_control import BASE, _create_app, _service, register
 ALICE = USER
 # Alice of the second issuer: another user, with the same `sub` claim
 ALICE2 = user_id(USER_SUBJECT, ISSUER2)
-# Overlay trusting the first issuer only, keeping its subjects bare
-# (`namespace: ""`), as FOCA did before 0.23 for a single trusted issuer: the
-# subjects that deployments stored before
-BARE: dict[str, Any] = {
-    "security": {"auth": {"issuers": [{"issuer": ISSUER, "namespace": ""}]}}
-}
 # Overlay trusting both issuers; the first one keeps its subjects bare
 # (`namespace: ""`), so that subjects stored before stay valid
 TWO_ISSUERS: dict[str, Any] = {
@@ -256,17 +251,16 @@ def test_upgrade_namespaced(
     assert _update(client, service_id, _alice2()) == 403
 
 
-def test_upgrade_single_issuer_bare(
+def test_single_issuer_bare(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, app_env: None
 ) -> None:
-    """A single issuer with `namespace: ""` keeps the users stored before.
+    """A single issuer with `namespace: ""` keeps its users' identifiers bare.
 
-    Before FOCA 0.23, subjects of a single trusted issuer were bare; keeping
-    them bare needs nothing else.
+    As FOCA did before 0.23 for a single trusted issuer, so that the users
+    stored before keep their roles (cf. `test_upgrade_bare_namespace`).
     """
     client = _create_app(monkeypatch, tmp_path, BARE)
     service_id = register(client, ALICE)
-    client = _create_app(monkeypatch, tmp_path, BARE)
     assert _update(client, service_id, make_headers(ALICE)) == 200
     me = client.get(f"{BASE}/me", headers=make_headers(ALICE)).get_json()
     assert me["userId"] == USER_SUBJECT
@@ -279,7 +273,8 @@ def test_upgrade_single_issuer_namespaced(
 
     Since FOCA 0.23, subjects of a single trusted issuer are namespaced
     unless it keeps them bare: users stored bare lose their roles until the
-    migration namespaces them.
+    migration namespaces them (all that it rewrites: see
+    `tests/test_namespace_subjects.py`).
     """
     client = _create_app(monkeypatch, tmp_path, BARE)
     service_id = register(client, ALICE)

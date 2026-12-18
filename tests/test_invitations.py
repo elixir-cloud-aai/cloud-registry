@@ -42,7 +42,7 @@ from cloud_registry.ga4gh.registry.permissions import (
 )
 from cloud_registry.service_models.custom_config import CustomConfig
 from cloud_registry.utils import get_collection, now
-from tests.conftest import ADMIN, CONFIG_OVERLAY, GROUPS, NAMES, TEAM_GROUP
+from tests.conftest import ADMIN, BARE, CONFIG_OVERLAY, GROUPS, NAMES, TEAM_GROUP
 from tests.mock_data import DB
 from tests.test_access_control import (
     ALICE,
@@ -61,7 +61,6 @@ from tests.test_access_control import (
     revoke,
     update,
 )
-from tests.test_issuers import BARE
 from tests.test_rename import NEW_ID, PATH, make_lock, move_service, rename, resume
 
 

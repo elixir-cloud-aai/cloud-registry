@@ -69,6 +69,12 @@ ISSUER = "https://login.example.org/oidc/"
 # issuers (subjects namespaced by issuer); it releases no groups, so that its
 # users can't be admins
 ISSUER2 = "https://login.other.example.org/"
+# Overlay trusting `ISSUER` only, keeping its subjects bare (`namespace: ""`),
+# as FOCA did before 0.23 for a single trusted issuer: the subjects that
+# deployments stored before, and the setting that keeps them
+BARE: dict[str, Any] = {
+    "security": {"auth": {"issuers": [{"issuer": ISSUER, "namespace": ""}]}}
+}
 # Separator of namespaced subjects (FOCA's `NAMESPACE_SEPARATOR`)
 SEPARATOR = "|"
 
