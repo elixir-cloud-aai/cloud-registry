@@ -635,8 +635,8 @@ registered (for the [limit of services per
 user](configuration.md#services-per-user)), their display names, the
 [invitations](access-control.md#invitations) they created or accepted, and
 their [failed operations](api.md#failed-operations)) then no longer match
-them (e.g., open invitations of owners are deleted when they are accepted, as
-their creators seem to be no longer owners):
+them (for example, open invitations of owners are deleted when they are
+accepted, as their creators seem to be no longer owners):
 
 - **Recommended:** keep the subjects of the issuer trusted so far bare
   (`namespace: ""`), so that nothing needs to be migrated. Its users keep
