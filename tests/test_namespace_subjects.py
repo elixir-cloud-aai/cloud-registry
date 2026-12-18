@@ -1,4 +1,4 @@
-"""Tests for the migration to namespaced subjects (several token issuers).
+"""Tests for the migration to namespaced subjects.
 
 See `cloud_registry/namespace_subjects.py`; `tests/test_issuers.py` tests an
 upgrade with it end to end.
@@ -454,12 +454,22 @@ def test_partial_run(client: FlaskClient, monkeypatch: pytest.MonkeyPatch) -> No
         assert calls == [None]
 
 
+def test_check_namespace_single_issuer(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, app_env: None
+) -> None:
+    """A single issuer namespaces its subjects (FOCA 0.23): they can be."""
+    client = _create_app(monkeypatch, tmp_path)
+    with client.application.app_context():
+        check_namespace(ISSUER)
+
+
 def test_check_namespace_bare(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, app_env: None
 ) -> None:
-    """With a single issuer, subjects are bare: there is nothing to namespace."""
-    client = _create_app(monkeypatch, tmp_path)
-    with client.application.app_context(), pytest.raises(ValueError, match="first"):
+    """With an issuer keeping subjects bare, there is nothing to namespace."""
+    bare = {"security": {"auth": {"issuers": [{"issuer": ISSUER, "namespace": ""}]}}}
+    client = _create_app(monkeypatch, tmp_path, bare)
+    with client.application.app_context(), pytest.raises(ValueError, match="bare"):
         check_namespace(ISSUER)
 
 
