@@ -153,7 +153,7 @@ owners use to grant roles (see [Roles on
 services](access-control.md#roles-on-services)).
 
 An issuer can have a `namespace` of its own (for example, `ls`; it must not
-change later), or `namespace: ""`, which keeps the identifiers of its users bare
+change later, nor be what subjects of the issuer start with before a `|`), or `namespace: ""`, which keeps the identifiers of its users bare
 (the `sub` claim), as FOCA did before 0.23 for a single trusted issuer. The
 empty namespace is meant for deployments that stored bare identifiers before
 (see [Upgrading](upgrading.md#from-100rc2)); FOCA's [migration
@@ -168,6 +168,11 @@ security:
             - issuer: https://login.example.org/oidc/
               namespace: ""
 ```
+
+Roles can't be granted to users named without the namespace of a trusted issuer:
+they are refused with `400 Bad Request` and the code `unknown-user` (since FOCA
+0.24). Only the namespace is checked, not whether the user exists; and nothing is
+refused if the only trusted issuer has `namespace: ""`.
 
 ## Several token issuers
 

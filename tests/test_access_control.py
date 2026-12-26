@@ -1424,6 +1424,23 @@ def test_users_named_like_paths(bare_client: FlaskClient, user: str) -> None:
     assert permissions(client, service_id) == [(USER_SUBJECT, "owner")]
 
 
+def test_last_known_owner(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, app_env: None
+) -> None:
+    """Owners that no trusted issuer has don't count as other owners.
+
+    For example, bare owners stored before the issuer namespaced its subjects
+    (FOCA 0.24): nobody could act as owner if the last other one was removed.
+    """
+    service_id = register(_create_app(monkeypatch, tmp_path, BARE))
+    client = _create_app(monkeypatch, tmp_path)
+    assert grant(client, service_id, ALICE, "owner", ADMIN) == 200
+    assert revoke(client, service_id, ALICE) == 409
+    assert grant(client, service_id, ALICE, "maintainer") == 409
+    # the bare owner can be removed
+    assert revoke(client, service_id, USER_SUBJECT) == 200
+
+
 def test_group_with_slash(client: FlaskClient) -> None:
     """Groups may contain slashes (e.g., URLs), URL-encoded in the path."""
     service_id = register(client)

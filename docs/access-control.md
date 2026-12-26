@@ -211,8 +211,8 @@ while no rule lets them grant roles to users. More on the two rules of roles:
   identifier (`userId` of `GET /me`: the `sub` claim, [namespaced by
   issuer](configuration.md#user-identifiers) as `<namespace>|<sub>`, unless
   the issuer keeps it bare; encode it in URLs, slashes may also be kept).
-  Users that no trusted issuer has are refused (`400 Bad Request`, code
-  `unknown-user`):
+  Users named without the namespace of a trusted issuer are refused (`400 Bad
+  Request`, code `unknown-user`):
 
   ```bash
   curl -X PUT "http://localhost:8080/ga4gh/registry/v1/services/<id>/permissions/users/<user-id>" \
@@ -226,7 +226,9 @@ while no rule lets them grant roles to users. More on the two rules of roles:
   registry since being granted the role; names are deleted with the role), and
   `DELETE /services/<id>/permissions/users/<user-id>` revokes them. The last owner
   of a service can't be removed or downgraded (`409 Conflict`); delete the
-  service instead. The role `maintainer` is only granted on services with an
+  service instead. Owners that no trusted issuer has, for example, users stored
+  before the issuer namespaced its users, don't count as other owners. The role
+  `maintainer` is only granted on services with an
   owner (`400 Bad Request` otherwise, e.g., on services stored before owners
   were introduced: admins grant `owner` first).
   User identifiers and [groups](#roles-of-groups) with the segments `.` or

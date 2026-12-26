@@ -665,7 +665,8 @@ paths:
         user on the service: `owner` (update and delete the service, manage
         its permissions) or `maintainer` (update the service). Only for
         owners of the service and admins. The last owner of a service (user
-        or group) cannot be downgraded (`409`).
+        or group) cannot be downgraded (`409`). Users named without the
+        namespace of a trusted issuer are refused (`400`, `unknown-user`).
       operationId: putServicePermission
       x-openapi-router-controller: cloud_registry.ga4gh.registry.permissions
       tags:
@@ -1709,7 +1710,8 @@ components:
                 - `verification-mismatch`: the service has another URL or
                   API type than the one checked (`PUT
                   /services/{serviceId}/verification`).
-                - `last-owner`: the subject is the last owner of the service
+                - `last-owner`: the subject is the last owner of the service;
+                  users that no trusted issuer has don't count as other owners
                   (`PUT` and `DELETE` of
                   `/services/{serviceId}/permissions/...`, `POST
                   /invitations/accept`).
@@ -1859,8 +1861,8 @@ components:
             - `path-not-normalized`: the path of the address isn't in its
               normal form, e.g., has repeated slashes or dot segments
               (`serviceInfoUrl` of `POST /services/import`).
-            - `unknown-user`: no trusted issuer has the user, e.g., as the
-              identifier lacks the namespace of the issuer (`userId` of `PUT
+            - `unknown-user`: the identifier of the user lacks the namespace
+              of a trusted issuer (`userId` of `PUT
               /services/{serviceId}/permissions/users/{userId}`; see `userId`
               of `GET /me`).
             - `too-long`: the address is too long (`serviceInfoUrl` of `POST

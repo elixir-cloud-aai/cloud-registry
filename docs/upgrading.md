@@ -49,7 +49,20 @@ match them. Choose one of these before you upgrade:
   issuers](#several-token-issuers) (`python -m
   cloud_registry.namespace_subjects <namespace>`; the argument is the
   namespace, by default the issuer). Users who gave owners their identifier
-  (`userId` of `GET /me`) must give the namespaced one from then on.
+  (`userId` of `GET /me`) must give the namespaced one from then on. Choose
+  this if subjects of the issuer contain `|` (for example, `auth0|123`) and you
+  may trust a second issuer later: FOCA then refuses such subjects if they are
+  bare (`401 Unauthorized`).
+
+If bare users are stored while the issuer namespaces its subjects, FOCA warns on
+startup and suggests its command `foca namespace-subjects`. Use the app's
+migration instead: FOCA's command only rewrites the roles, not the other stored
+users listed above. If you ran it already, run the app's migration, too.
+
+Before you go back to an earlier version after the migration, set `namespace:
+https://login.example.org/oidc/` (the namespace that you migrated to) for the
+issuer: earlier versions keep the subjects of a single issuer bare unless it has
+a `namespace`, so that all users would lose their roles.
 
 Also check:
 
@@ -63,7 +76,10 @@ Also check:
   the issuer namespaces its subjects, can no longer be granted roles (since FOCA
   0.24): both return `400 Bad Request`, with the code `unknown-user` in `errors`.
   Stored roles and rules of such users stay, but apply to nobody; they can still
-  be listed, revoked and deleted.
+  be listed, revoked (except that of the only owner of a service) and deleted.
+- Such users no longer count as other owners of a service: an owner can't be
+  removed or downgraded (`409 Conflict`, code `last-owner`) if all others are
+  such users, for example, bare owners before the migration ran.
 - The permissions API rejects invalid rules, identifiers and pages with the
   invalid fields in `errors` (with `type` and `code` `invalid-request`, as
   the registry's own endpoints), instead of a plain `400 Bad Request` with
@@ -78,7 +94,7 @@ Also check:
 The image no longer has these findings of the FOCA 0.22.0 base image, all of them
 fixed in its Debian packages: CVE-2026-124851 (`libzstd1`), CVE-2026-136270
 (glibc), CVE-2026-107494 and CVE-2026-124709 (OpenSSL), and CVE-2026-150246
-(shadow-utils). The size limit of request bodies
+(shadow-utils). It also has wcmatch 13.0.2, which fixes CVE-2026-141598. The size limit of request bodies
 (`server.max_content_length`, 1 MiB) stays as it is.
 
 **Sync now:** [syncs that users start](api.md#synced-services) (`PUT
@@ -668,10 +684,13 @@ accepted, as their creators seem to be no longer owners):
   ```
 
   The argument is the namespace of the issuer trusted so far (by default,
-  the issuer). Its users lack their roles from the rollout until the
+  the issuer). It must not be what the issuer's subjects start with before a `|` (for
+  example, `auth0` for `auth0|123`): the migration would take these for
+  namespaced already. Its users lack their roles from the rollout until the
   migration, so run it right after the rollout, while users don't change
   roles or accept invitations (e.g., announce a short maintenance window):
-  roles revoked during the migration may be restored by it, invitations
+  a role granted to a user in between is added to the user's stored one instead of
+  replacing it, roles revoked during the migration may be restored by it, invitations
   accepted during it may be deleted or stay claimed although their role
   wasn't granted (create new ones then), and requests that store display
   names may fail (clients can retry them). Running app instances

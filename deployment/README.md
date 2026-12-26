@@ -994,6 +994,12 @@ for all changes):
     python -m cloud_registry.namespace_subjects https://login.example.org/oidc/
   ```
 
+  Don't use `foca namespace-subjects`, which FOCA's startup warning suggests: it
+  only rewrites the roles. `helm rollback` restores the earlier values, too: after the migration,
+  use `helm upgrade` with the earlier chart version instead, and give the issuer
+  `namespace: https://login.example.org/oidc/`. Without it, earlier versions keep
+  the subjects bare, so that all users would lose their roles.
+
 Values files whose `config.security.access_control.policies` name bare users
 (for example, `user:abc123`) must namespace them, or keep the identifiers bare:
 the app refuses to start otherwise. Roles can no longer be granted to users that
