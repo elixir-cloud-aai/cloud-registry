@@ -18,6 +18,7 @@ from tests.conftest import (
     USER,
     invalid_fields,
     make_headers,
+    user_id,
     without_timestamps,
 )
 from tests.mock_data import ERROR_MEDIA_TYPE
@@ -31,7 +32,7 @@ SERVICE: dict[str, Any] = {
     "url": "https://tes.example.org/ga4gh/tes/v1",
 }
 SERVICE_ID = "MYSERV"
-OTHER = "bob@example.org"
+OTHER = user_id("bob@example.org")
 
 
 def headers(user: str | None = None) -> dict[str, str]:

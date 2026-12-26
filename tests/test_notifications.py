@@ -13,7 +13,7 @@ from cloud_registry.ga4gh.registry.service import PENDING_SERVICE, SYNC
 from cloud_registry.ga4gh.registry.service_types import PENDING
 from cloud_registry.service_models.custom_config import CustomConfig
 from cloud_registry.utils import get_collection, now
-from tests.conftest import ADMIN, USER, make_headers
+from tests.conftest import ADMIN, USER, make_headers, user_id
 
 BASE = "/ga4gh/registry/v1"
 URL = f"{BASE}/notifications"
@@ -25,8 +25,8 @@ SERVICE: dict[str, Any] = {
     "version": "1.0.0",
     "url": "https://tes.example.org/ga4gh/tes/v1",
 }
-OTHER = "bob@example.org"
-MAINTAINER = "erin@example.org"
+OTHER = user_id("bob@example.org")
+MAINTAINER = user_id("erin@example.org")
 
 
 def register(client: FlaskClient, host: str = "tes", user: str = USER) -> str:

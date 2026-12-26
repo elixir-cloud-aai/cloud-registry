@@ -444,6 +444,7 @@ the registry's own checks these:
 | `unusable-id` | the identifier can't be stored in roles, e.g., with commas or line breaks (`serviceId` of `PUT /services/{serviceId}`, `id` of [renames](#renaming-services)) |
 | `not-service-info-url` | the address doesn't end in `/service-info`, or has a query or fragment (`serviceInfoUrl` of [imports](#importing-service-info)) |
 | `path-not-normalized` | the path of the address isn't in its normal form, e.g., has repeated slashes or dot segments (`serviceInfoUrl` of [imports](#importing-service-info)) |
+| `unknown-user` | the identifier of the user lacks the namespace of a trusted issuer (`userId` of `PUT /services/{serviceId}/permissions/users/{userId}`; see [User identifiers](configuration.md#user-identifiers)) |
 | `too-long` | the address is too long (`serviceInfoUrl` of [imports](#importing-service-info)) |
 
 Further codes may be added; show `detail` for unknown ones. Reserved
@@ -453,7 +454,8 @@ pattern of `serviceId` and of `id` of renames (`pattern-mismatch`). Other
 have unpaired surrogates (e.g., `\ud800`), service info that doesn't pass the
 checks of a registration ([imports](#importing-service-info) and
 [syncs](#synced-services), whose `detail` names the field of the service
-info), and the permissions endpoints.
+info), and other refusals of the permissions endpoints than unknown users (for
+example, of users that can't be stored in roles).
 
 Errors handled by the app are [problem
 details](https://www.rfc-editor.org/rfc/rfc7807) (`title`, `status` and
@@ -482,7 +484,7 @@ unlike `detail`, codes are stable, so clients branch on them (e.g., `{"title":
 | `service-type-registered` | the service type is registered, also if it is pending |
 | `service-type-in-use` | services have the service type, so it can't be removed |
 | `verification-mismatch` | the service has another URL or API type than the one checked (see [Verified services](#verified-services)) |
-| `last-owner` | the subject is the last owner of the service |
+| `last-owner` | the subject is the last owner of the service (users that no trusted issuer has don't count as other owners) |
 | `invitations-limit` | the service has as many invitations that haven't expired as allowed; accepted ones count until they expire (see [Invitations](access-control.md#invitations)) |
 | `invitation-accepted` | the invitation was accepted already (see [Invitations](access-control.md#invitations)) |
 | `service-id-taken` | a service with the new identifier is registered (see [Renaming services](#renaming-services)), or with the identifier of the service info (see [Listing the registry itself](#listing-the-registry-itself)) |

@@ -16,6 +16,87 @@ subjects). Their steps for the config, the deployment and clients still apply.
 
 ## From 1.0.0rc2
 
+**FOCA 0.25: user identifiers.** The app now builds on FOCA 0.25 (from 0.22; see
+FOCA's migration guides for
+[0.23](https://foca.readthedocs.io/en/v0.25.0/migration-0.23/) and
+[0.24](https://foca.readthedocs.io/en/v0.25.0/migration-0.24/); 0.25 needs no
+changes). Since 0.23, it namespaces the identifiers of users by issuer also if only one issuer
+is trusted (see [User identifiers](configuration.md#user-identifiers)), for
+example, `https://login.example.org/oidc/|abc123` instead of `abc123`. Before, a
+deployment that trusts a single issuer stored its users bare: their roles on
+services, roles granted via the permissions API, the service types they
+added, the services they registered (for the [limit of services per
+user](configuration.md#services-per-user)), their display names, the
+[invitations](access-control.md#invitations) they created or accepted, and
+their [failed operations](api.md#failed-operations). These then no longer
+match them. Choose one of these before you upgrade:
+
+- **Recommended for existing deployments:** keep the subjects of the issuer
+  bare (`namespace: ""`), so that nothing needs to be migrated and user
+  identifiers don't change:
+
+    ```yaml
+    security:
+        auth:
+            issuers:
+                - issuer: https://login.example.org/oidc/
+                  namespace: ""
+    ```
+
+- **Otherwise:** upgrade with the default (or a `namespace` of the issuer's
+  own), then namespace the stored identifiers with the app's migration right
+  after the rollout, as described for [several token
+  issuers](#several-token-issuers) (`python -m
+  cloud_registry.namespace_subjects <namespace>`; the argument is the
+  namespace, by default the issuer). Users who gave owners their identifier
+  (`userId` of `GET /me`) must give the namespaced one from then on. Choose
+  this if subjects of the issuer contain `|` (for example, `auth0|123`) and you
+  may trust a second issuer later: FOCA then refuses such subjects if they are
+  bare (`401 Unauthorized`).
+
+If bare users are stored while the issuer namespaces its subjects, FOCA warns on
+startup and suggests its command `foca namespace-subjects`. Use the app's
+migration instead: FOCA's command only rewrites the roles, not the other stored
+users listed above. If you ran it already, run the app's migration, too.
+
+Before you go back to an earlier version after the migration, set `namespace:
+https://login.example.org/oidc/` (the namespace that you migrated to) for the
+issuer: earlier versions keep the subjects of a single issuer bare unless it has
+a `namespace`, so that all users would lose their roles.
+
+Also check:
+
+- Overlays whose configured rules (`security.access_control.policies`) name
+  bare users (for example, `[g, "user:abc123", ...]`): the app refuses to start
+  while the issuer namespaces its subjects; namespace them, or keep the
+  subjects bare. The base config names no users.
+- Clients and scripts of the endpoints for managing roles and of FOCA's
+  [permissions API](operations.md#permissions-api) name users as `GET /me`
+  returns them. Users that no trusted issuer has, for example, bare users while
+  the issuer namespaces its subjects, can no longer be granted roles (since FOCA
+  0.24): both return `400 Bad Request`, with the code `unknown-user` in `errors`.
+  Stored roles and rules of such users stay, but apply to nobody; they can still
+  be listed, revoked (except that of the only owner of a service) and deleted.
+- Such users no longer count as other owners of a service: an owner can't be
+  removed or downgraded (`409 Conflict`, code `last-owner`) if all others are
+  such users, for example, bare owners before the migration ran.
+- The permissions API rejects invalid rules, identifiers and pages with the
+  invalid fields in `errors` (with `type` and `code` `invalid-request`, as
+  the registry's own endpoints), instead of a plain `400 Bad Request` with
+  only a `detail`.
+- Logs (for example, of role changes, see [Operations](operations.md)) and
+  stored fields that name users (for example, `createdBy` of invitations,
+  `userId` of failed operations) carry the namespaced identifiers.
+- Values with a final line break are refused (`400`, `pattern-mismatch`) by
+  parameters and fields with a `pattern` ending in `$`, for example, page tokens
+  (`pageToken`), whose `detail` is now FOCA's.
+
+The image no longer has these findings of the FOCA 0.22.0 base image, all of them
+fixed in its Debian packages: CVE-2026-124851 (`libzstd1`), CVE-2026-136270
+(glibc), CVE-2026-107494 and CVE-2026-124709 (OpenSSL), and CVE-2026-150246
+(shadow-utils). It also has wcmatch 13.0.2, which fixes CVE-2026-141598. The size limit of request bodies
+(`server.max_content_length`, 1 MiB) stays as it is.
+
 **Sync now:** [syncs that users start](api.md#synced-services) (`PUT
 /services/{serviceId}/sync`) fetch each service at most once a minute; sooner,
 they return `429 Too Many Requests` with `Retry-After`, without a fetch. Clients
@@ -564,16 +645,22 @@ list must add the new rules `add-service-types` and `list-approvals` (see
 
 ## Several token issuers
 
-Trusting a second token issuer (see [Several token
-issuers](configuration.md#several-token-issuers)) namespaces the
-identifiers of users by issuer, also those of the issuer trusted so far,
-unless its subjects are kept bare. Stored identifiers of its users (their
-roles on services, roles granted via the permissions API, the service
-types they added, the services they registered (for the [limit of services
-per user](configuration.md#services-per-user)), their display names, the
-[invitations](access-control.md#invitations) they created or accepted, and their
-[failed operations](api.md#failed-operations)) then no longer match them (e.g., open invitations of owners are deleted when
-they are accepted, as their creators seem to be no longer owners):
+Since FOCA 0.23 (see [From 1.0.0rc2](#from-100rc2)), the identifiers of
+users are namespaced by issuer also with a single trusted issuer, so trusting
+a second token issuer (see [Several token
+issuers](configuration.md#several-token-issuers)) changes nothing for an
+issuer trusted so far that namespaces its subjects. The identifiers of an
+issuer's users change, though, when its subjects were stored bare and are
+namespaced from now on: when an issuer that keeps them bare (`namespace:
+""`) gets a namespace, or on the upgrade to FOCA 0.23 without `namespace:
+""`. Its users' stored identifiers (their roles on services, roles granted via
+the permissions API, the service types they added, the services they
+registered (for the [limit of services per
+user](configuration.md#services-per-user)), their display names, the
+[invitations](access-control.md#invitations) they created or accepted, and
+their [failed operations](api.md#failed-operations)) then no longer match
+them (for example, open invitations of owners are deleted when they are
+accepted, as their creators seem to be no longer owners):
 
 - **Recommended:** keep the subjects of the issuer trusted so far bare
   (`namespace: ""`), so that nothing needs to be migrated. Its users keep
@@ -588,8 +675,8 @@ they are accepted, as their creators seem to be no longer owners):
   counts what is stored, so its numbers can differ: configured rules are those
   that the running app stored. It doesn't check the config as startup does,
   either. The migration, also with `--dry-run`, refuses to run on a database of
-  a version before 1.0.0rc2, while the config trusts a single issuer, or keeps
-  the subjects of an issuer bare:
+  a version before 1.0.0rc2, or while the config keeps the subjects of an
+  issuer bare:
 
   ```bash
   kubectl exec deploy/cloud-registry -- \
@@ -597,10 +684,13 @@ they are accepted, as their creators seem to be no longer owners):
   ```
 
   The argument is the namespace of the issuer trusted so far (by default,
-  the issuer). Its users lack their roles from the rollout until the
+  the issuer). It must not be what the issuer's subjects start with before a `|` (for
+  example, `auth0` for `auth0|123`): the migration would take these for
+  namespaced already. Its users lack their roles from the rollout until the
   migration, so run it right after the rollout, while users don't change
   roles or accept invitations (e.g., announce a short maintenance window):
-  roles revoked during the migration may be restored by it, invitations
+  a role granted to a user in between is added to the user's stored one instead of
+  replacing it, roles revoked during the migration may be restored by it, invitations
   accepted during it may be deleted or stay claimed although their role
   wasn't granted (create new ones then), and requests that store display
   names may fail (clients can retry them). Running app instances

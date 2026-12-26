@@ -9,7 +9,6 @@ them when upgrading FOCA.
 from collections.abc import Callable
 from copy import deepcopy
 from itertools import count
-import os
 from pathlib import Path
 import re
 from typing import Any
@@ -35,7 +34,6 @@ from werkzeug.datastructures import WWWAuthenticate
 from werkzeug.exceptions import Unauthorized as WerkzeugUnauthorized
 import yaml
 
-import cloud_registry.app
 from cloud_registry.exceptions import Unauthorized
 from cloud_registry.ga4gh.registry import permissions as permissions_module
 from cloud_registry.ga4gh.registry import server as server_module
@@ -45,14 +43,17 @@ from cloud_registry.utils import get_collection
 from tests.conftest import (
     ADMIN,
     ADMIN_ROLE,
+    BARE,
     COLLECTION_CLASS,
-    CONFIG_OVERLAY,
     GROUPS,
     NAMES,
     ROLES_HEADER,
     TEAM_GROUP,
     USER,
+    USER_SUBJECT,
+    _create_app,
     make_headers,
+    user_id,
 )
 
 BASE = "/ga4gh/registry/v1"
@@ -66,8 +67,8 @@ SERVICE: dict[str, Any] = {
 # Users: alice (owner of services she registers, member of the team group),
 # bob (member of another group), carol (no name in user info), dave (blank
 # name), erin (member of the team group), and an admin
-ALICE, BOB, CAROL = USER, "bob@example.org", "carol@example.org"
-DAVE, ERIN = "dave@example.org", "erin@example.org"
+ALICE, BOB, CAROL = USER, user_id("bob@example.org"), user_id("carol@example.org")
+DAVE, ERIN = user_id("dave@example.org"), user_id("erin@example.org")
 # Group of bob, which alice is not a member of
 OTHER_GROUP = GROUPS[BOB][0]
 
@@ -1018,6 +1019,11 @@ def test_admin_via_permissions_api(client: FlaskClient) -> None:
     rule = {"policy_type": "g", "rule": {"v0": f"user:{CAROL}", "v1": "admin"}}
     response = client.post(PERMISSIONS_API, json=rule, headers=headers(ADMIN))
     assert response.status_code == 400
+    # the invalid field, as for the registry's own endpoints (FOCA 0.23)
+    assert response.mimetype == "application/json"
+    assert [
+        (error["pointer"], error["code"]) for error in response.get_json()["errors"]
+    ] == [("#/rule/v1", "opt-in-role")]
     me_carol = me(client, CAROL)
     assert (me_carol["admin"], me_carol["adminAvailable"]) == (False, False)
     assert update(client, service_id, CAROL) == 403
@@ -1323,15 +1329,87 @@ def test_old_user_paths_gone(
     assert permissions(client, service_id) == [(ALICE, "owner")]
 
 
+# Trusted issuer, a user, and whether the issuer has the user
+KNOWN_USERS = pytest.mark.parametrize(
+    ("overlay", "user", "known"),
+    [
+        ({}, CAROL, True),
+        ({}, "carol@example.org", False),
+        (BARE, "carol@example.org", True),
+    ],
+    ids=["namespaced", "bare", "bare-kept"],
+)
+
+
+@KNOWN_USERS
+def test_unknown_user_role(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    app_env: None,
+    overlay: dict[str, Any],
+    user: str,
+    known: bool,
+) -> None:
+    """Users that no trusted issuer has can't be granted roles (FOCA 0.24).
+
+    For example, users without the namespace of the issuer, unless it keeps
+    its subjects bare: the role would apply to nobody.
+    """
+    client = _create_app(monkeypatch, tmp_path, overlay)
+    service_id = register(client)
+    response = client.put(
+        f"{BASE}/services/{service_id}/permissions/users/{quote(user, safe='')}",
+        json={"role": "maintainer"},
+        headers=headers(ALICE),
+    )
+    if known:
+        assert response.status_code == 200
+    else:
+        assert response.status_code == 400
+        assert [
+            (error["parameter"], error["code"])
+            for error in response.get_json()["errors"]
+        ] == [("userId", "unknown-user")]
+    assert update(client, service_id, CAROL) == (200 if known else 403)
+
+
+@KNOWN_USERS
+def test_unknown_user_rule(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    app_env: None,
+    overlay: dict[str, Any],
+    user: str,
+    known: bool,
+) -> None:
+    """The permissions API refuses rules for users that no issuer has."""
+    client = _create_app(monkeypatch, tmp_path, overlay)
+    service_id = register(client)
+    path = f"{BASE}/services/{service_id}"
+    rule = {"policy_type": "p", "rule": {"v0": f"user:{user}", "v1": path, "v2": "PUT"}}
+    response = client.post(PERMISSIONS_API, json=rule, headers=headers(ADMIN))
+    if known:
+        assert response.status_code == 200
+    else:
+        assert response.status_code == 400
+        assert [
+            (error["pointer"], error["code"]) for error in response.get_json()["errors"]
+        ] == [("#/rule/v0", "unknown-user")]
+    assert update(client, service_id, CAROL) == (200 if known else 403)
+
+
 @pytest.mark.parametrize(
     "user", ["groups", "groups/x", "groups%5Cx", "users", "users/x", "a/groups/b"]
 )
-def test_users_named_like_paths(client: FlaskClient, user: str) -> None:
+def test_users_named_like_paths(bare_client: FlaskClient, user: str) -> None:
     """Users may be called `groups` or `users`, or start with these segments.
+
+    Identifiers start with these only if the issuer keeps them bare.
 
     They are granted and revoked roles as any other user, and don't get the
     roles of groups of the same name (nor do these groups get theirs).
     """
+    client = bare_client
     service_id = register(client)
     decoded = unquote(user)
     url = f"{BASE}/services/{service_id}/permissions/users/{user}"
@@ -1343,7 +1421,24 @@ def test_users_named_like_paths(client: FlaskClient, user: str) -> None:
     response = client.delete(url, headers=headers(ALICE))
     assert response.status_code == 200
     assert response.get_json() == decoded
-    assert permissions(client, service_id) == [(ALICE, "owner")]
+    assert permissions(client, service_id) == [(USER_SUBJECT, "owner")]
+
+
+def test_last_known_owner(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, app_env: None
+) -> None:
+    """Owners that no trusted issuer has don't count as other owners.
+
+    For example, bare owners stored before the issuer namespaced its subjects
+    (FOCA 0.24): nobody could act as owner if the last other one was removed.
+    """
+    service_id = register(_create_app(monkeypatch, tmp_path, BARE))
+    client = _create_app(monkeypatch, tmp_path)
+    assert grant(client, service_id, ALICE, "owner", ADMIN) == 200
+    assert revoke(client, service_id, ALICE) == 409
+    assert grant(client, service_id, ALICE, "maintainer") == 409
+    # the bare owner can be removed
+    assert revoke(client, service_id, USER_SUBJECT) == 200
 
 
 def test_group_with_slash(client: FlaskClient) -> None:
@@ -1415,32 +1510,33 @@ def test_dot_segments_in_users(client: FlaskClient, user: str) -> None:
 
 
 @pytest.mark.parametrize("principal", ["...", ".a", "a."])
-def test_dotted_principals(client: FlaskClient, principal: str) -> None:
+def test_dotted_principals(bare_client: FlaskClient, principal: str) -> None:
     """Users and groups with dots that aren't dot segments are accepted."""
+    client = bare_client
     service_id = register(client)
     assert grant(client, service_id, principal, "maintainer", ADMIN) == 200
     assert grant_group(client, service_id, principal, "maintainer", ADMIN) == 200
     assert permissions(client, service_id) == sorted(
-        [(ALICE, "owner"), (principal, "maintainer")]
+        [(USER_SUBJECT, "owner"), (principal, "maintainer")]
     )
     assert group_permissions(client, service_id) == [(principal, "maintainer")]
     assert revoke(client, service_id, principal, as_user=ADMIN) == 200
     assert revoke_group(client, service_id, principal, as_user=ADMIN) == 200
-    assert permissions(client, service_id) == [(ALICE, "owner")]
+    assert permissions(client, service_id) == [(USER_SUBJECT, "owner")]
     assert group_permissions(client, service_id) == []
 
 
-def test_users_and_groups_distinct(client: FlaskClient) -> None:
+def test_users_and_groups_distinct(bare_client: FlaskClient) -> None:
     """A user whose identifier starts with `group:` is not a group."""
+    client = bare_client
     service_id = register(client)
     user = quote(f"group:{TEAM_GROUP}", safe="")
     assert grant(client, service_id, user, "owner") == 200
     assert update(client, service_id, ERIN) == 403
     assert group_permissions(client, service_id) == []
-    assert permissions(client, service_id) == [
-        (ALICE, "owner"),
-        (f"group:{TEAM_GROUP}", "owner"),
-    ]
+    assert permissions(client, service_id) == sorted(
+        [(USER_SUBJECT, "owner"), (f"group:{TEAM_GROUP}", "owner")]
+    )
     assert revoke_group(client, service_id, TEAM_GROUP) == 404
 
 
@@ -1613,28 +1709,6 @@ def _docs_overlay(title: str) -> dict[str, Any]:
     assert block, f"The recipe has no overlay '{title}'"
     overlay: dict[str, Any] = yaml.safe_load(block[1])
     return overlay
-
-
-def _create_app(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *overlays: dict[str, Any]
-) -> FlaskClient:
-    """Create the app with config overlays on top of the test overlay.
-
-    Args:
-        monkeypatch: Fixture to set the environment.
-        tmp_path: Directory to write the overlays to.
-        overlays: Config overlays, in order.
-
-    Returns:
-        Test client of the app.
-    """
-    paths = [str(CONFIG_OVERLAY)]
-    for index, overlay in enumerate(overlays):
-        path = tmp_path / f"overlay-{index}.yaml"
-        path.write_text(yaml.safe_dump(overlay))
-        paths.append(str(path))
-    monkeypatch.setenv("FOCA_CONFIG_OVERLAY", os.pathsep.join(paths))
-    return cloud_registry.app.create_app().app.test_client()
 
 
 def test_login_for_reads(

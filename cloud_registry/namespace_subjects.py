@@ -1,11 +1,12 @@
-"""Namespace the stored subjects of a token issuer, for several issuers.
+"""Namespace the stored subjects of a token issuer.
 
-With several trusted token issuers, FOCA namespaces subjects by issuer
-(`<namespace>|<sub>`; by default, the namespace is the issuer), so that equal
-subjects of different issuers are different users. Subjects stored while the
-issuer's subjects were bare (e.g., while it was the only trusted issuer) then
-no longer match its users. This migration rewrites them to the namespaced
-form:
+FOCA namespaces subjects by issuer (`<namespace>|<sub>`; by default, the
+namespace is the issuer), so that equal subjects of different issuers are
+different users; since FOCA 0.23 also if only one issuer is trusted, unless
+the issuer keeps them bare (`namespace: ""`). Subjects stored while the
+issuer's subjects were bare (e.g., by versions on FOCA 0.22 or earlier, while
+it was the only trusted issuer) then no longer match its users. This
+migration rewrites them to the namespaced form:
 
 - users in stored policy rules (`user:<sub>`, e.g., owners and maintainers
   of services, or roles granted via FOCA's permissions API); configured
@@ -29,12 +30,13 @@ can be run again, e.g., after an interrupted run. It then marks the stored
 rules as changed, so that the cached enforcers of running app instances load
 them again (FOCA's `Adapter.mark_changed()`).
 
-Run it once the config trusts the new issuer (so that it names the
-namespace), with the app's config (`FOCA_CONFIG_OVERLAY`), e.g., in a
-container of the app: `python -m cloud_registry.namespace_subjects
-<namespace>` (add `--dry-run` to only count the subjects, which changes nothing
-in the database). Until then, the issuer's stored users lose their roles. Prefer
-`namespace: ""` for the issuer trusted so far, which keeps its subjects bare (see
+Run it once the config namespaces the issuer's subjects (e.g., after the
+upgrade to FOCA 0.23, or once the config trusts another issuer), with the
+app's config (`FOCA_CONFIG_OVERLAY`), e.g., in a container of the app:
+`python -m cloud_registry.namespace_subjects <namespace>` (add `--dry-run` to
+only count the subjects, which changes nothing in the database). Until then,
+the issuer's stored users lose their roles. Prefer `namespace: ""` for the
+issuer trusted so far, which keeps its subjects bare (see "From 1.0.0rc2" and
 "Several token issuers" in `docs/upgrading.md`).
 
 Without `--dry-run`, it sets up the app as on startup (e.g., its indexes and
@@ -134,18 +136,18 @@ def check_namespace(namespace: str) -> None:
     # or line breaks); the issuer is a placeholder
     IssuerConfig(issuer="-", namespace=namespace)
     namespaces = get_config().security.auth.get_namespaces()
-    if namespace not in namespaces.values():
-        known = sorted(value for value in namespaces.values() if value)
-        raise ValueError(
-            f"No trusted issuer has the namespace {namespace!r}: the "
-            f"namespaces of the config are {known}; trust several issuers "
-            "('security.auth.issuers') first"
-        )
     bare = sorted(issuer for issuer, value in namespaces.items() if value is None)
     if bare:
         raise ValueError(
             f"The issuers {bare} keep their subjects bare (namespace ''), "
             "so the bare subjects are theirs: nothing to namespace"
+        )
+    if namespace not in namespaces.values():
+        known = sorted(value for value in namespaces.values() if value)
+        raise ValueError(
+            f"No trusted issuer has the namespace {namespace!r}: the "
+            f"namespaces of the config are {known}; trust the issuer "
+            "('security.auth.issuers') first"
         )
 
 

@@ -35,7 +35,8 @@ CONFLICT_DETAIL = "The request conflicts with the current state of the resource.
 # Codes of invalid fields (`code` of the entries of `errors` of `400`
 # responses; cf. `InvalidFields`) that the app's own checks report, besides
 # FOCA's generic codes of its schema validation, some of which the app's
-# checks report too (`INVALID_VALUE`, `INVALID_FORMAT`, `TOO_LONG`).
+# checks report too (`INVALID_VALUE`, `INVALID_FORMAT`, `TOO_LONG`), and that of its
+# permissions API for users that no trusted issuer has (`UNKNOWN_USER`).
 # Documented in the API specification (schema `FieldError`) and in
 # `docs/api.md` (Errors)
 INVALID_URL = "invalid-url"
@@ -44,6 +45,7 @@ UNREGISTERED_TYPE = "unregistered-type"
 UNUSABLE_ID = "unusable-id"
 NOT_SERVICE_INFO_URL = "not-service-info-url"
 PATH_NOT_NORMALIZED = "path-not-normalized"
+UNKNOWN_USER = "unknown-user"
 INVALID_VALUE = "invalid-value"
 INVALID_FORMAT = "invalid-format"
 TOO_LONG = "too-long"
@@ -54,6 +56,7 @@ FIELD_ERROR_CODES = (
     UNUSABLE_ID,
     NOT_SERVICE_INFO_URL,
     PATH_NOT_NORMALIZED,
+    UNKNOWN_USER,
     INVALID_VALUE,
     INVALID_FORMAT,
     TOO_LONG,

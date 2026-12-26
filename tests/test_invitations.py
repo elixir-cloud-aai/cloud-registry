@@ -1481,13 +1481,17 @@ def test_without_creator_basis(app: App, client: FlaskClient) -> None:
 
 
 @pytest.mark.parametrize("user", ["/x", "\\x", "a/../b", "a\\..", "."])
-def test_unmanageable_user(app: App, client: FlaskClient, user: str) -> None:
+def test_unmanageable_user(bare_client: FlaskClient, user: str) -> None:
     """Users whose roles the permissions API couldn't revoke can't accept."""
+    client = bare_client
     service_id = register(client)
     token = token_of(client, service_id)
     assert not is_manageable_user_id(user)
     assert accept(client, token, user=user).status_code == 400
-    assert "accepted" not in stored(app)[0]
+    with client.application.app_context():
+        invitation = get_collection(INVITATIONS).find_one()
+    assert invitation is not None
+    assert "accepted" not in invitation
 
 
 @pytest.mark.parametrize(
@@ -1508,11 +1512,12 @@ def test_manageable_user(user: str) -> None:
 
 
 @pytest.mark.parametrize("user", ["groups", "groups/x"])
-def test_user_named_groups_accepts(client: FlaskClient, user: str) -> None:
+def test_user_named_groups_accepts(bare_client: FlaskClient, user: str) -> None:
     """Users starting with the segment `groups` can accept invitations.
 
     Their roles are managed under `.../permissions/users/`, as those of others.
     """
+    client = bare_client
     service_id = register(client)
     token = token_of(client, service_id)
     assert accept(client, token, user=user).status_code == 200

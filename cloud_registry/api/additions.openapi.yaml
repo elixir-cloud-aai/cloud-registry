@@ -665,7 +665,8 @@ paths:
         user on the service: `owner` (update and delete the service, manage
         its permissions) or `maintainer` (update the service). Only for
         owners of the service and admins. The last owner of a service (user
-        or group) cannot be downgraded (`409`).
+        or group) cannot be downgraded (`409`). Users named without the
+        namespace of a trusted issuer are refused (`400`, `unknown-user`).
       operationId: putServicePermission
       x-openapi-router-controller: cloud_registry.ga4gh.registry.permissions
       tags:
@@ -1558,9 +1559,9 @@ components:
       in: path
       description: |
         Identifier of the user (`userId` of `GET /me`), i.e., the `sub`
-        claim of the user's tokens (e.g., `abc123@login.example.org`); if
-        the deployment trusts several token issuers, namespaced by issuer
-        (e.g., `https://login.example.org/|abc123`), URL-encoded (e.g., `|`
+        claim of the user's tokens, namespaced by issuer (e.g.,
+        `https://login.example.org/|abc123`), unless the deployment keeps
+        the issuer's subjects bare (e.g., `abc123`), URL-encoded (e.g., `|`
         as `%7C`; may contain `/`, but not start with it, cf. `group`).
         Segments `.` and `..` (the whole identifier, or between slashes or
         backslashes, which browsers take as slashes) are not allowed
@@ -1709,7 +1710,8 @@ components:
                 - `verification-mismatch`: the service has another URL or
                   API type than the one checked (`PUT
                   /services/{serviceId}/verification`).
-                - `last-owner`: the subject is the last owner of the service
+                - `last-owner`: the subject is the last owner of the service;
+                  users that no trusted issuer has don't count as other owners
                   (`PUT` and `DELETE` of
                   `/services/{serviceId}/permissions/...`, `POST
                   /invitations/accept`).
@@ -1859,6 +1861,10 @@ components:
             - `path-not-normalized`: the path of the address isn't in its
               normal form, e.g., has repeated slashes or dot segments
               (`serviceInfoUrl` of `POST /services/import`).
+            - `unknown-user`: the identifier of the user lacks the namespace
+              of a trusted issuer (`userId` of `PUT
+              /services/{serviceId}/permissions/users/{userId}`; see `userId`
+              of `GET /me`).
             - `too-long`: the address is too long (`serviceInfoUrl` of `POST
               /services/import`).
 
@@ -1874,6 +1880,7 @@ components:
             - unusable-id
             - not-service-info-url
             - path-not-normalized
+            - unknown-user
             - too-long
     ServiceId:
       description: Service identifier.
@@ -2088,11 +2095,12 @@ components:
         userId:
           type: string
           description: |
-            Identifier of the user: the `sub` claim of their tokens, or, if
-            the deployment trusts several token issuers, the claim
-            namespaced by issuer (`<namespace>|<sub>`). To be granted roles,
-            users give this exact value to owners of services; a bare `sub`
-            claim doesn't match if the identifier is namespaced.
+            Identifier of the user: the `sub` claim of their tokens,
+            namespaced by issuer (`<namespace>|<sub>`), unless the
+            deployment keeps the issuer's subjects bare (then the claim
+            itself). To be granted roles, users give this exact value to
+            owners of services; a bare `sub` claim doesn't match if the
+            identifier is namespaced.
         admin:
           type: boolean
           description: |
