@@ -44,7 +44,11 @@ on services: the permissions API bypasses the registry's checks, e.g., it can
 remove the last owner of a service (without `409 Conflict`) and leaves the
 stored names of users (see `GET /services/{serviceId}/permissions`) in place.
 The configured policies (`security.access_control.policies`) are managed on
-startup and can't be changed via the API.
+startup and can't be changed via the API. Rules must name users as `GET /me`
+returns them (`user:<userId>`): rules for users that no trusted issuer has are
+refused (`400 Bad Request`, code `unknown-user`), as they would apply to nobody
+(see [User identifiers](configuration.md#user-identifiers)). Stored ones can
+still be deleted.
 
 ### Making users admins
 

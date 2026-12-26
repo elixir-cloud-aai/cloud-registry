@@ -30,8 +30,10 @@ from flask import current_app, g, has_request_context, request
 from flask.globals import request_ctx
 from foca import get_config, get_custom_config
 from foca.config.config_parser import ConfigParser
+from foca.errors import FieldError, InvalidFieldsProblem
 from foca.security.access_control import (
     SubjectType,
+    UnknownUser,
     get_available_opt_in_roles,
     get_current_group_values,
     get_current_subject,
@@ -52,6 +54,7 @@ from foca.utils.logging import escape_log_value
 from werkzeug.datastructures import WWWAuthenticate
 
 from cloud_registry.exceptions import (
+    UNKNOWN_USER,
     BadRequest,
     Forbidden,
     NotFound,
@@ -548,6 +551,9 @@ def put_role(
         cloud_registry.exceptions.BadRequest: The role can't be granted to
             the subject (cf. `grant_role()`), e.g., as it can't be stored in
             policy rules.
+        foca.errors.InvalidFieldsProblem: No trusted issuer has the user
+            (`400`, with the code `UNKNOWN_USER` at the path parameter
+            `userId`), e.g., without the namespace of the issuer.
         foca.security.access_control.LastOwner: The subject is the last owner
             of the service, and the role is not `owner` (a werkzeug
             `Conflict`, so `409`, cf. `cloud_registry.exceptions`).
@@ -583,6 +589,19 @@ def put_role(
                 escape_log_value(serviceId),
                 escape_log_value(exc),
             )
+            if isinstance(exc, UnknownUser):
+                raise InvalidFieldsProblem(
+                    [
+                        FieldError(
+                            detail=(
+                                "Names a user that no trusted issuer has: name "
+                                "users by the 'userId' of their 'GET /me'."
+                            ),
+                            code=UNKNOWN_USER,
+                            parameter="userId",
+                        )
+                    ]
+                ) from exc
             raise BadRequest from exc
         except NotFound:
             if is_user:

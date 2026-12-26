@@ -42,7 +42,7 @@ from cloud_registry.ga4gh.registry.permissions import (
 )
 from cloud_registry.service_models.custom_config import CustomConfig
 from cloud_registry.utils import get_collection, now
-from tests.conftest import ADMIN, BARE, CONFIG_OVERLAY, GROUPS, NAMES, TEAM_GROUP
+from tests.conftest import ADMIN, CONFIG_OVERLAY, GROUPS, NAMES, TEAM_GROUP
 from tests.mock_data import DB
 from tests.test_access_control import (
     ALICE,
@@ -50,7 +50,6 @@ from tests.test_access_control import (
     BOB,
     CAROL,
     ERIN,
-    _create_app,
     delete,
     grant,
     grant_group,
@@ -1479,19 +1478,6 @@ def test_without_creator_basis(app: App, client: FlaskClient) -> None:
         get_collection(INVITATIONS).update_many({}, {"$unset": {"createdAs": ""}})
     assert accept(client, token).status_code == 404
     assert stored(app) == []
-
-
-@pytest.fixture
-def bare_client(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, app_env: None
-) -> FlaskClient:
-    """Test client of the app keeping the subjects of its issuer bare.
-
-    Subjects are then the identifiers of users as they are (cf. `BARE`), so
-    that tests can choose identifiers, which the issuer's namespace would
-    otherwise prefix.
-    """
-    return _create_app(monkeypatch, tmp_path, BARE)
 
 
 @pytest.mark.parametrize("user", ["/x", "\\x", "a/../b", "a\\..", "."])

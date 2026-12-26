@@ -964,8 +964,8 @@ for all changes; for Helm releases:
 
 ### To the next app version
 
-The app now builds on FOCA 0.23, which namespaces the identifiers of users by
-issuer also if only one issuer is trusted (see [User
+The app now builds on FOCA 0.25, which namespaces the identifiers of users by
+issuer (since 0.23) also if only one issuer is trusted (see [User
 identifiers](https://cloud-registry.readthedocs.io/en/latest/configuration/#user-identifiers)).
 Users stored by earlier versions with a single issuer then lose their roles,
 unless you choose one of these (see [From
@@ -996,7 +996,9 @@ for all changes):
 
 Values files whose `config.security.access_control.policies` name bare users
 (for example, `user:abc123`) must namespace them, or keep the identifiers bare:
-the app refuses to start otherwise.
+the app refuses to start otherwise. Roles can no longer be granted to users that
+no trusted issuer has, for example, bare users while the issuer namespaces its
+subjects (`400 Bad Request`).
 
 ## Probes
 

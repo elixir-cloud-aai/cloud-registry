@@ -44,6 +44,7 @@ from pymongo import MongoClient, uri_parser
 from pymongo.collection import Collection
 import pytest
 from werkzeug.test import TestResponse
+import yaml
 
 from cloud_registry.app import create_app
 from cloud_registry.ga4gh.registry.service import DATE_TIME_FIELDS
@@ -567,3 +568,40 @@ def service_types(unit_app: Flask) -> Collection[dict[str, Any]]:
     collection = _collections(unit_app)["service_types"].client
     assert collection is not None
     return collection
+
+
+def _create_app(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *overlays: dict[str, Any]
+) -> FlaskClient:
+    """Create the app with config overlays on top of the test overlay.
+
+    Args:
+        monkeypatch: Fixture to set the environment.
+        tmp_path: Directory to write the overlays to.
+        overlays: Config overlays, in order.
+
+    Returns:
+        Test client of the app.
+    """
+    paths = [str(CONFIG_OVERLAY)]
+    for index, overlay in enumerate(overlays):
+        path = tmp_path / f"overlay-{index}.yaml"
+        path.write_text(yaml.safe_dump(overlay))
+        paths.append(str(path))
+    monkeypatch.setenv("FOCA_CONFIG_OVERLAY", os.pathsep.join(paths))
+    return create_app().app.test_client()
+
+
+@pytest.fixture
+def bare_client(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, app_env: None
+) -> FlaskClient:
+    """Create the app with an issuer that keeps its subjects bare.
+
+    So that the identifiers of users can be any values (cf. `BARE`): users
+    without the namespace of an issuer can't get roles otherwise.
+
+    Returns:
+        Test client of the app.
+    """
+    return _create_app(monkeypatch, tmp_path, BARE)

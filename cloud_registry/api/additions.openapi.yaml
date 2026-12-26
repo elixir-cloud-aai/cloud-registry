@@ -1859,6 +1859,10 @@ components:
             - `path-not-normalized`: the path of the address isn't in its
               normal form, e.g., has repeated slashes or dot segments
               (`serviceInfoUrl` of `POST /services/import`).
+            - `unknown-user`: no trusted issuer has the user, e.g., as the
+              identifier lacks the namespace of the issuer (`userId` of `PUT
+              /services/{serviceId}/permissions/users/{userId}`; see `userId`
+              of `GET /me`).
             - `too-long`: the address is too long (`serviceInfoUrl` of `POST
               /services/import`).
 
@@ -1874,6 +1878,7 @@ components:
             - unusable-id
             - not-service-info-url
             - path-not-normalized
+            - unknown-user
             - too-long
     ServiceId:
       description: Service identifier.

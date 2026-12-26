@@ -16,9 +16,11 @@ subjects). Their steps for the config, the deployment and clients still apply.
 
 ## From 1.0.0rc2
 
-**FOCA 0.23: user identifiers.** The app now builds on FOCA 0.23 (see [FOCA's
-migration guide](https://foca.readthedocs.io/en/v0.23.0/migration-0.23/)),
-which namespaces the identifiers of users by issuer also if only one issuer
+**FOCA 0.25: user identifiers.** The app now builds on FOCA 0.25 (from 0.22; see
+FOCA's migration guides for
+[0.23](https://foca.readthedocs.io/en/v0.25.0/migration-0.23/) and
+[0.24](https://foca.readthedocs.io/en/v0.25.0/migration-0.24/); 0.25 needs no
+changes). Since 0.23, it namespaces the identifiers of users by issuer also if only one issuer
 is trusted (see [User identifiers](configuration.md#user-identifiers)), for
 example, `https://login.example.org/oidc/|abc123` instead of `abc123`. Before, a
 deployment that trusts a single issuer stored its users bare: their roles on
@@ -57,7 +59,11 @@ Also check:
   subjects bare. The base config names no users.
 - Clients and scripts of the endpoints for managing roles and of FOCA's
   [permissions API](operations.md#permissions-api) name users as `GET /me`
-  returns them; bare users then apply to nobody.
+  returns them. Users that no trusted issuer has, for example, bare users while
+  the issuer namespaces its subjects, can no longer be granted roles (since FOCA
+  0.24): both return `400 Bad Request`, with the code `unknown-user` in `errors`.
+  Stored roles and rules of such users stay, but apply to nobody; they can still
+  be listed, revoked and deleted.
 - The permissions API rejects invalid rules, identifiers and pages with the
   invalid fields in `errors` (with `type` and `code` `invalid-request`, as
   the registry's own endpoints), instead of a plain `400 Bad Request` with
@@ -69,8 +75,10 @@ Also check:
   parameters and fields with a `pattern` ending in `$`, for example, page tokens
   (`pageToken`), whose `detail` is now FOCA's.
 
-The image no longer has the `libzstd1` finding (CVE-2026-124851) of the FOCA
-0.22.0 base image. The size limit of request bodies
+The image no longer has these findings of the FOCA 0.22.0 base image, all of them
+fixed in its Debian packages: CVE-2026-124851 (`libzstd1`), CVE-2026-136270
+(glibc), CVE-2026-107494 and CVE-2026-124709 (OpenSSL), and CVE-2026-150246
+(shadow-utils). The size limit of request bodies
 (`server.max_content_length`, 1 MiB) stays as it is.
 
 **Sync now:** [syncs that users start](api.md#synced-services) (`PUT

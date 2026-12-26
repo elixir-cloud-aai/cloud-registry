@@ -157,7 +157,7 @@ change later), or `namespace: ""`, which keeps the identifiers of its users bare
 (the `sub` claim), as FOCA did before 0.23 for a single trusted issuer. The
 empty namespace is meant for deployments that stored bare identifiers before
 (see [Upgrading](upgrading.md#from-100rc2)); FOCA's [migration
-guide](https://foca.readthedocs.io/en/v0.23.0/migration-0.23/#subjects-are-always-namespaced-by-issuer)
+guide](https://foca.readthedocs.io/en/v0.25.0/migration-0.23/#subjects-are-always-namespaced-by-issuer)
 says that it will be reconsidered for FOCA 1.0, so new deployments shouldn't
 use it:
 

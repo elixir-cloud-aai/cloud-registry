@@ -444,6 +444,7 @@ the registry's own checks these:
 | `unusable-id` | the identifier can't be stored in roles, e.g., with commas or line breaks (`serviceId` of `PUT /services/{serviceId}`, `id` of [renames](#renaming-services)) |
 | `not-service-info-url` | the address doesn't end in `/service-info`, or has a query or fragment (`serviceInfoUrl` of [imports](#importing-service-info)) |
 | `path-not-normalized` | the path of the address isn't in its normal form, e.g., has repeated slashes or dot segments (`serviceInfoUrl` of [imports](#importing-service-info)) |
+| `unknown-user` | no trusted issuer has the user, for example, as the identifier lacks the namespace of the issuer (`userId` of `PUT /services/{serviceId}/permissions/users/{userId}`; see [User identifiers](configuration.md#user-identifiers)) |
 | `too-long` | the address is too long (`serviceInfoUrl` of [imports](#importing-service-info)) |
 
 Further codes may be added; show `detail` for unknown ones. Reserved

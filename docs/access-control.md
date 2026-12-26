@@ -210,7 +210,9 @@ while no rule lets them grant roles to users. More on the two rules of roles:
   other users the roles `owner` or `maintainer` on them, by their user
   identifier (`userId` of `GET /me`: the `sub` claim, [namespaced by
   issuer](configuration.md#user-identifiers) as `<namespace>|<sub>`, unless
-  the issuer keeps it bare; encode it in URLs, slashes may also be kept):
+  the issuer keeps it bare; encode it in URLs, slashes may also be kept).
+  Users that no trusted issuer has are refused (`400 Bad Request`, code
+  `unknown-user`):
 
   ```bash
   curl -X PUT "http://localhost:8080/ga4gh/registry/v1/services/<id>/permissions/users/<user-id>" \
