@@ -218,13 +218,11 @@ change), after CI passed for it:
 
 ```bash
 git switch --detach <sha>
-# The release workflow's checks that need no tag, as it runs them
+# The release workflow's checks that need no tag
 python scripts/release_version.py outputs vX.Y.Z
 python scripts/citation.py check X.Y.Z
 python scripts/check_release_pins.py
-python scripts/release_notes.py require X.Y.Z  # curated notes are required
-# (unless no release has notes: then skip the next two lines)
-! grep -n TODO docs/releases/X.Y.Z.md
+! grep -nE "TODO|FIXME" docs/releases/X.Y.Z.md
 python scripts/release_notes.py check docs/releases/X.Y.Z.md
 readme="$(mktemp -d)/README.md" && cp deployment/README.md "${readme}"
 python scripts/chart_readme.py "${readme}" vX.Y.Z  # links of the chart
@@ -249,12 +247,16 @@ same.
 The tag must be annotated and signed (`git tag -s`), with a key that GitHub can
 verify (added to the tagger's GitHub account). The [release
 workflow](https://github.com/elixir-cloud-aai/cloud-registry/blob/dev/.github/workflows/release.yml),
-triggered by the tag, checks that GitHub verified the signature, that the
+triggered by the tag, checks the release with the shared action
+[`check-release`](https://github.com/elixir-cloud-aai/.github/tree/main/actions/check-release)
+of the organization: that GitHub verified the tag's signature, that the
 tag's commit is on `main` and its `CITATION.cff` has the release version and
-a date that is not in the future (UTC), and that the [CI
+a date that is not in the future, and that the [CI
 workflow](https://github.com/elixir-cloud-aai/cloud-registry/blob/dev/.github/workflows/ci.yml)
 passed for it (a run for the push of the commit to `dev`; if CI hasn't
-finished or failed, re-run the release workflow once it passed). It packages
+finished or failed, re-run the release workflow once it passed). It also
+checks the curated notes (see below) and that the tag has no GitHub release
+yet, all before it builds anything. It packages
 the Helm chart with the release version as `version` and `appVersion` (the
 default image tag). In the packaged README, links to the latest docs and to
 files on branch `dev` point to the release (`/en/vX.Y.Z/`, `blob/vX.Y.Z/`);
@@ -265,36 +267,45 @@ the image and pushes it by digest (untagged, with SBOM and provenance
 attestations) and checks that the app reports the release version; it then
 scans exactly that digest for vulnerabilities, in a job without credentials.
 After a second approval in the `release` environment (once the scan passed),
-it checks that the chart it downloads is the one it packaged (a single file
-with the name and SHA-256 recorded when packaging), attests the build
-provenance of the scanned digest and signs it (see
+the job "Release image" checks that the chart it downloads is the one it
+packaged (a single file with the name and SHA-256 recorded when packaging)
+and that the image tag `X.Y.Z` doesn't exist yet or points to the same digest
+(e.g., when failed jobs are re-run). It then attests the build provenance of
+the scanned digest and signs it (see
 [Verifying images and charts](operations.md#verifying-images-and-charts)),
-tags exactly that image `X.Y.Z` (and `latest`, if it is the highest stable
-release on `main`), attests and signs the chart, and creates a GitHub
-release with the chart (`.tgz`), its Sigstore bundle (`.tgz.sigstore.json`)
-and the release notes (see below). Releases are immutable (see the repository
-settings below): once published, their assets can't be added, replaced or
-deleted. The workflow therefore creates the release as a draft, uploads
-the assets and publishes it last. A re-run finishes a draft left by an
-earlier attempt; if the release is already published (e.g., by hand), it
-uploads nothing and fails unless the release has exactly the assets
-that the run built (only the Sigstore bundles may differ, as every
-attempt signs anew). It checks this twice: right after the chart, before
-it attests, signs or tags anything (for a published release, the image tag
-`X.Y.Z` must also point to the run's digest already), and again before it
-creates the release. The error says what to do: a new patch version, or,
-if releases are not immutable, deleting the release and re-running. Add
-curated notes to the [changelog](changelog.md) in `mkdocs.yml` (`nav`; the docs build fails
-otherwise), and refer to pages of the docs by name rather than by relative
-links, which don't work in GitHub releases. No packages are published to
-PyPI. Tags of alpha, beta and release candidate versions (e.g., `vX.Y.Zrc1`,
+attests and signs the chart, and tags exactly that image `X.Y.Z` (and
+`latest`, if it is the highest stable release on `main`).
+
+Last, the job "Publish release" creates the GitHub release with the chart
+(`.tgz`), its Sigstore bundle (`.tgz.sigstore.json`), both checked against
+the SHA-256 recorded when they were made, and the release notes (see below).
+It uses the organization's shared action
+[`publish-release`](https://github.com/elixir-cloud-aai/.github/tree/main/actions/publish-release),
+needs no approval, and has neither secrets nor the signing identity, only the
+permission to write to the repository. Releases are immutable (see the
+repository settings below): once published, their assets can't be added,
+replaced or deleted. The action therefore creates the release as a draft,
+uploads the assets and publishes it last.
+
+If a job fails for a passing reason (e.g., a registry that doesn't answer),
+re-run the failed jobs: they reuse the image digest and the chart. If
+"Publish release" reports a draft that an earlier attempt left, delete the
+draft first; if the release exists already, the job passes only if it has the
+same notes, flags and assets. Re-running all jobs builds a new image, so it
+works only until the image is tagged; after that, only a new patch version
+helps.
+
+Add curated notes to the [changelog](changelog.md) in `mkdocs.yml` (`nav`;
+the docs build fails otherwise), and refer to pages of the docs by name
+rather than by relative links, which don't work in GitHub releases. No
+packages are published to PyPI. Tags of alpha, beta and release candidate versions (e.g., `vX.Y.Zrc1`,
 also `aN` and `bN`) get chart version `X.Y.Z-rc1` (or `-aN`, `-bN`) and never
 update the `latest` image. These and, until 1.0.0, all other releases are
 GitHub pre-releases (never marked as the latest release). Images of commits
 on `dev` are published by the CI workflow (environment `dev-images`).
 
-After tagging the image (in the same job as the GitHub release, so it runs
-once that job has passed), the workflow registers the image `X.Y.Z`, with
+After tagging the image (once the job "Release image" has passed; it doesn't
+wait for the GitHub release), the workflow registers the image `X.Y.Z`, with
 the release tag, at [Pubgrade](https://github.com/elixir-cloud-aai/Pubgrade)
 (`POST /repositories/{id}/builds`, through Pubgrade's action
 [`actions/notify`](https://github.com/elixir-cloud-aai/Pubgrade/tree/344a58adc1c871135f86c404eb33ed91011886ad/actions/notify)),
@@ -347,14 +358,10 @@ bumped):
   the job only if the build is missing.
 
 The release workflow derives the version, the chart version, the kind of
-release (stable, GitHub pre-release), whether the image is tagged `latest`
-and the previous release (for the generated notes) from the tag with
-`scripts/release_version.py`, which is tested over a table of tags
-(`tests/test_release_version.py`) and checked like the app (ruff, mypy,
-coverage); change these rules there, not in the workflow. It finds the
-GitHub release of the tag, if any, and checks the assets of a published one
-with `scripts/release_assets.py` (`precheck` before signing, `state` before
-creating the release; tested in `tests/test_release_assets.py`).
+release (stable, GitHub pre-release) and whether the image is tagged `latest`
+from the tag with `scripts/release_version.py`, which is tested over a table
+of tags (`tests/test_release_version.py`) and checked like the app (ruff,
+mypy, coverage); change these rules there, not in the workflow.
 
 To test unreleased changes of FOCA, `pyproject.toml` may pin a FOCA commit
 (`foca @ git+https://github.com/elixir-cloud-aai/foca@<sha>`), with FOCA's
@@ -409,37 +416,25 @@ On-Cloud:
 
 The curated notes in `docs/releases/X.Y.Z.md` (for pre-releases, e.g.,
 `X.Y.Zrc1.md`) hold parts 1 and 2, without a title (the release's title is
-its tag); the release workflow adds parts 3 and 4 from GitHub's
+its tag); the release workflow (the shared action `publish-release`) adds
+parts 3 and 4 from GitHub's
 [generate-notes](https://docs.github.com/en/rest/releases/releases#generate-release-notes-content-for-a-release)
-API, for the changes since the previous published release in the history of the
-release commit (for stable releases the previous stable release, or the previous
-pre-release if there is no stable one, as the generated notes can't start
-before the first tag; for alpha, beta and release candidate versions the
-previous release of any kind). For the first release (no published release
-before it, even if older tags exist), the API would start at an older tag of
-its choice, so the workflow lists all merged pull requests in the history of
-the release commit itself, in the API's format: `scripts/release_notes.py
-first` reads the closed pull requests (`gh api --paginate --slurp
-"repos/<owner>/<repo>/pulls?state=closed&per_page=100"`, for which the job
-has `pull-requests: read`) and the commits (`git rev-list HEAD` at the
-release commit); run these commands locally to preview the notes. Generated
-notes in an unexpected format (without the `**Full Changelog**` line) are
-kept as they are, with a warning, as the image is published by then.
-Curated notes are required once any other release has notes (in this
-repository, for every release now, pre-releases included): the release
-workflow and the CI job "Release readiness" fail without them
-(`scripts/release_notes.py require`; only a repository without any notes in
-`docs/releases/` gets GitHub's generated notes alone). Curated notes are
+API, for the changes since the highest lower version with a published release
+(for `X.Y.Z`, not its own pre-releases). Generated notes in an unexpected
+format (without the `**Full Changelog**` line) are kept as they are, with a
+warning, as the image is published by then. Curated notes are required for
+every release, pre-releases included: the release workflow and the CI job
+"Release readiness" fail without them. Write each paragraph and each bullet
+on one line: GitHub shows the line breaks of release notes. Curated notes are
 published as written, so the release workflow fails if they contain
-`TODO`, are not in this format or link to versions that move (the latest
+`TODO` or `FIXME`, are not in this format or link to versions that move (the latest
 docs, `/en/latest/`, or files on branch `dev`, `blob/dev/`; link the
 release's, e.g., `/en/vX.Y.Z/`, `blob/vX.Y.Z/`, as the published notes
 don't change) or have relative links (see below)
 (`scripts/release_notes.py check`, tested in
 `tests/test_release_notes.py`, which also checks the notes in
 `docs/releases/`), and so does the CI job "Release readiness" on pushes
-(see above); on re-runs, it replaces the notes of an existing release (also
-overwriting manual edits).
+(see above). The workflow never changes the notes of an existing release.
 Relative links, e.g., `../upgrading.md#from-100rc1`, work in the docs built
 from `docs/releases/`, but not in the release body: link the release's docs
 with their full URL, e.g.,
@@ -467,7 +462,10 @@ organization is the repository variable `DOCKERHUB_ORG` (by default
 `elixircloud`; forks set it to the organization they publish to), so that
 the scan jobs, which have no secrets, know the image name too, and the
 released chart's default image (`cloudRegistry.image`) is the published
-one (the chart's README still names upstream's default).
+one (the chart's README still names upstream's default). To test the release
+workflow in a fork, set `DOCKERHUB_ORG` there before you push a test tag: in
+forks, the workflow stops at its first step if the variable isn't set or is
+`elixircloud`, so that nothing is pushed to upstream's organization.
 On Read the Docs, the default branch is set to `dev` explicitly, so that
 `latest` shows `dev` whatever the repository's default branch is, and an
 automation rule activates the versions of tags (`v*`), so that the docs
@@ -508,13 +506,13 @@ digest (the image build is not reproducible); an earlier digest that was
 published stays signed. Re-running only the failed jobs reuses the digest
 already pushed. Re-running all jobs also packages the chart again and
 replaces the chart artifact; the release checks the new chart against its new
-SHA-256. Once the GitHub release is published, re-running all jobs fails in
-`publish` (step "Check release state") before it attests, signs or tags the
-new digest, so that `X.Y.Z` and `latest` keep pointing to the published
-image; re-running the failed jobs of a published release still passes, as
-it reuses the digest and the chart. Re-runs use the workflow of the tagged
-commit, so releases tagged before this step was added don't have it (check
-the step's name in the run): never re-run all jobs of their runs.
+SHA-256. Once the image is tagged `X.Y.Z`, re-running all jobs fails before it
+attests, signs or tags the new digest, so that `X.Y.Z` and `latest` keep
+pointing to the released image: in "Prepare release" if the GitHub release
+exists (step "Check release"), otherwise in "Release image" (step "Check
+version tag"). Re-runs use the workflow of the tagged commit, so releases
+tagged before these steps were added don't have them (check the steps' names
+in the run): never re-run all jobs of their runs.
 
 The CI workflow (which tests the chart) and the release workflow (which
 packages it) install the same Helm version (`version:` of `azure/setup-helm`

@@ -1,36 +1,42 @@
 # Release when a version tag (`vX.Y.Z`, or `vX.Y.ZaN`, `vX.Y.ZbN`,
-# `vX.Y.ZrcN` for pre-releases) is pushed: check the tag and that CI passed
-# for its commit, package the Helm chart (recording its file name and
-# SHA-256), build and push the Docker image (with SBOM and provenance
-# attestations) by digest, untagged, and check it (`push`), scan exactly that
-# digest for vulnerabilities in a job of its own, without the release
-# credentials and signing identity (`scan`), and only then attest its build
-# provenance, sign it (Sigstore keyless signing) and tag it, and create the
-# GitHub release with the chart attached, checked against its recorded name
-# and SHA-256, also attested and signed (`publish`; see "Verifying images and
-# charts" in `docs/operations.md`), then register the tagged image at
-# Pubgrade, if the variables `PUBGRADE_URL` and `PUBGRADE_REPOSITORY_ID`
-# are set (`notify`).
-# `push` and `publish` (and `notify`, if it runs) each need approval in the
-# `release` environment. Re-running all jobs builds, scans, signs and
-# tags a new digest (and packages the chart again), unless the GitHub
-# release is published already: then `publish` fails before it attests,
-# signs or tags anything (the release needs a new patch version);
-# re-running failed jobs reuses the digest already pushed (and scans it
-# again if the scan failed).
+# `vX.Y.ZrcN` for pre-releases) is pushed:
+# - `prepare`: in forks, check that the image goes to an organization of
+#   their own; check the tag, that CI passed for its commit, the citation
+#   metadata and the release notes; package the Helm chart (recording its
+#   file name and SHA-256)
+# - `push`: build the Docker image, push it (with SBOM and provenance
+#   attestations) by digest, untagged, and check it
+# - `scan`: scan exactly that digest for vulnerabilities, in a job without
+#   the release credentials and signing identity
+# - `release-image`: only then attest the image's build provenance, sign it
+#   (Sigstore keyless signing), attest and sign the chart, and tag the image
+#   (see "Verifying images and charts" in `docs/operations.md`)
+# - `notify`: register the tagged image at Pubgrade, if the variables
+#   `PUBGRADE_URL` and `PUBGRADE_REPOSITORY_ID` are set
+# - `publish`: create the GitHub release with the chart and its signature
+#   attached, both checked against their recorded names and SHA-256
+# The checks of the tag and the creation of the GitHub release are shared
+# actions of the organization (`check-release` and `publish-release` of
+# `elixir-cloud-aai/.github`).
+# `push` and `release-image` (and `notify`, if it runs) each need approval in
+# the `release` environment. Re-running failed jobs reuses the digest already
+# pushed (and scans it again if the scan failed). Re-running all jobs builds
+# a new digest (and packages the chart again), so it only works until the
+# image is tagged: `prepare` fails if the GitHub release exists, and
+# `release-image` fails before it attests, signs or tags anything if `X.Y.Z`
+# points to another digest (the release then needs a new patch version).
 # The tag is the only source of the version: it is passed to the image build
 # (the Docker build gets no Git metadata) and set as the chart's `version`
 # and `appVersion`. Release notes are the curated
-# `docs/releases/<version>.md` followed by GitHub's generated notes if the
-# former exists (the run fails if it contains `TODO` or is not in the agreed
-# format, see `scripts/release_notes.py`), otherwise the generated notes
-# alone; add curated notes to the `nav` of `mkdocs.yml` too
-# (the docs build fails otherwise).
-# Publishing runs in the `release` environment (required reviewer, Docker
-# Hub secrets, Pubgrade token). Release tags are immutable (tag ruleset).
-# See "Versioning and releases" in `docs/development.md`. Until 1.0.0, all
-# releases are GitHub pre-releases (but stable ones still update the
-# `latest` image).
+# `docs/releases/<version>.md` followed by GitHub's generated notes (the run
+# fails if the former is missing, contains `TODO` or `FIXME`, or is not in the
+# agreed format, see `scripts/release_notes.py`); add curated notes to the
+# `nav` of `mkdocs.yml` too (the docs build fails otherwise).
+# The jobs with secrets run in the `release` environment (required reviewer,
+# Docker Hub secrets, Pubgrade token). Release tags are immutable (tag
+# ruleset). See "Versioning and releases" in `docs/development.md`. Until
+# 1.0.0, all releases are GitHub pre-releases (but stable ones still update
+# the `latest` image).
 
 name: Release
 
@@ -62,56 +68,52 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
-      actions: read # read the CI runs of the release commit
+      actions: read # read the CI runs of the release commit (check-release)
     outputs:
       version: ${{ steps.version.outputs.version }}
       prerelease: ${{ steps.version.outputs.prerelease }}
-      sha: ${{ steps.commit.outputs.sha }}
+      sha: ${{ steps.release.outputs.sha }}
       chart_file: ${{ steps.chart.outputs.file }}
       chart_sha256: ${{ steps.chart.outputs.sha256 }}
     steps:
+      # The image name falls back to upstream's organization (`IMAGE_NAME`),
+      # so a test tag pushed in a fork without `DOCKERHUB_ORG` (or with
+      # upstream's) would push to upstream's organization with whatever
+      # credentials the fork's `release` environment holds: releases of
+      # forks stop here, before anything is built
+      - name: Check image namespace
+        env:
+          UPSTREAM: ${{ github.repository_owner == 'elixir-cloud-aai' }}
+          DOCKERHUB_ORG: ${{ vars.DOCKERHUB_ORG }}
+        run: |
+          if [[ "${UPSTREAM}" != "true" && ( -z "${DOCKERHUB_ORG}" || "${DOCKERHUB_ORG,,}" == "elixircloud" ) ]]; then
+              echo "::error::Releases of forks publish to their own Docker Hub organization: set the repository variable DOCKERHUB_ORG (not 'elixircloud') and push a new test tag"
+              exit 1
+          fi
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # Full history and all tags, to check that the release commit is on
-          # `main`
-          fetch-depth: 0
-      # For `scripts/release_version.py`, `scripts/citation.py`,
+      # For `scripts/release_version.py`, `scripts/release_notes.py`,
       # `scripts/check_release_pins.py` and `scripts/chart_readme.py`
       # (standard library only); the Python version of `ci.yml`
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
-      # Guards against accidental releases, e.g., of unmerged commits; the
-      # `release` environment's protection rules (required reviewer) are
-      # what actually control publishing. Runs no code of the tagged commit,
-      # so that its scripts (below) only run once the tag is verified and the
-      # commit is on `main`, and never next to this step's token
+      # The tag (annotated, signature verified by GitHub, pointing to the
+      # commit of the run, a release version), the commit (on `main`, and CI
+      # passed for a push of it to `dev`; re-runs that succeeded count) and
+      # `CITATION.cff` (which Zenodo archives with the release: the release
+      # version, and a date that is not in the future), all read from the
+      # GitHub API, so that no script of the tagged commit runs before the tag
+      # is verified, and none next to a token. Guards against accidental
+      # releases, e.g., of unmerged or untested commits; the `release`
+      # environment's protection rules (required reviewer) are what actually
+      # control publishing
       - name: Check release tag and commit
-        id: commit
-        env:
-          TAG: ${{ github.ref_name }}
-          GH_TOKEN: ${{ github.token }}
-          REPOSITORY: ${{ github.repository }}
-        run: |
-          # Annotated, with a signature that GitHub verified
-          if [[ "$(git cat-file -t "refs/tags/${TAG}")" != "tag" ]]; then
-              echo "::error::Tag '${TAG}' is not annotated (git tag -s)"
-              exit 1
-          fi
-          verified="$(gh api "repos/${REPOSITORY}/git/tags/$(git rev-parse "refs/tags/${TAG}")" \
-              --jq .verification.verified)"
-          if [[ "${verified}" != "true" ]]; then
-              echo "::error::Tag '${TAG}' has no signature verified by GitHub (git tag -s)"
-              exit 1
-          fi
-          if ! git merge-base --is-ancestor HEAD origin/main; then
-              echo "::error::Release commit is not on 'main'"
-              exit 1
-          fi
-          echo "sha=$(git rev-parse HEAD)" >> "${GITHUB_OUTPUT}"
+        id: release
+        uses: elixir-cloud-aai/.github/actions/check-release@dcd7fa1486ed33b3d7f680d00510de71bfbfb82e # v1.3.0
       # Fails unless the tag is a release version; version, chart version
       # and kind of release (see `scripts/release_version.py`)
       - name: Derive release version
@@ -119,30 +121,34 @@ jobs:
         env:
           TAG: ${{ github.ref_name }}
         run: python scripts/release_version.py outputs "${TAG}" >> "${GITHUB_OUTPUT}"
-      # Zenodo archives the release with the citation metadata of the tagged
-      # commit, so they must have the release version (see "Versioning and
-      # releases" in `docs/development.md`)
-      - name: Check citation metadata
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-        run: python scripts/citation.py check "${VERSION}"
-      # Curated release notes are published as written, so unfinished ones
-      # (with a `TODO`) must not be published, nor ones that are not in the
-      # agreed format (`scripts/release_notes.py`); they are required for
-      # every release after the first one that had them (`docs/releases/`)
+      # Curated release notes are published as written, so they must exist, be
+      # finished (no `TODO` or `FIXME`) and be in the agreed format, without
+      # links to versions that move (`scripts/release_notes.py`; the shared
+      # action below doesn't check those links)
       - name: Check release notes
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
-          python scripts/release_notes.py require "${VERSION}"
           notes="docs/releases/${VERSION}.md"
-          if [[ -f "${notes}" ]]; then
-              if grep -n "TODO" "${notes}"; then
-                  echo "::error::${notes} contains TODO: finish the release notes, then tag a new release"
-                  exit 1
-              fi
-              python scripts/release_notes.py check "${notes}"
+          if [[ ! -f "${notes}" ]]; then
+              echo "::error::${notes} is missing: add the curated release notes, then tag a new release"
+              exit 1
           fi
+          if grep -nE "TODO|FIXME" "${notes}"; then
+              echo "::error::${notes} contains TODO or FIXME: finish the release notes, then tag a new release"
+              exit 1
+          fi
+          python scripts/release_notes.py check "${notes}"
+      # The notes in the organization's format and that the tag has no
+      # published release yet (re-running all jobs of a published release
+      # fails here), with the inputs of `publish`, before anything is built
+      - name: Check release
+        uses: elixir-cloud-aai/.github/actions/publish-release@dcd7fa1486ed33b3d7f680d00510de71bfbfb82e # v1.3.0
+        with:
+          notes: docs/releases/${{ steps.version.outputs.version }}.md
+          commit: ${{ steps.release.outputs.sha }}
+          prerelease: ${{ steps.version.outputs.prerelease }}
+          check-only: "true"
       # Temporary pins to development versions (e.g., a FOCA commit, to test
       # unreleased changes) must be replaced by releases first, and the chart
       # must pin the version of the library chart that the release requires
@@ -150,22 +156,6 @@ jobs:
       # tag, pre-releases included
       - name: Check that dependencies are releases
         run: python scripts/check_release_pins.py
-      # The checks above don't run the tests: require a successful run of
-      # the CI workflow for a push of the release commit (to `dev`, before it
-      # moved to `main`); runs for pull requests test merge commits, not the
-      # commit itself. Re-runs that succeeded count
-      - name: Check that CI passed for the release commit
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPOSITORY: ${{ github.repository }}
-          SHA: ${{ steps.commit.outputs.sha }}
-        run: |
-          runs="$(gh api "repos/${REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${SHA}&event=push&status=success&per_page=1" \
-              --jq .total_count)"
-          if [[ ! "${runs}" =~ ^[0-9]+$ || "${runs}" -lt 1 ]]; then
-              echo "::error::No successful run of the CI workflow (ci.yml) for a push of ${SHA}; once CI passed for it, re-run this workflow"
-              exit 1
-          fi
       # Same Helm version as in `ci.yml`, which tests the chart
       - name: Set up Helm
         uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
@@ -209,7 +199,8 @@ jobs:
           [[ "${library}" == "$(yq '.dependencies[0].version' deployment/Chart.lock)" ]]
           [[ "$(tar -xzOf "${package}" cloud-registry/values.yaml | yq .cloudRegistry.image)" \
               == "${image}" ]]
-          # For `publish` to check the downloaded chart against
+          # For `release-image` and `publish` to check the downloaded chart
+          # against
           echo "file=${package#dist/}" >> "${GITHUB_OUTPUT}"
           echo "sha256=$(sha256sum "${package}" | cut -d ' ' -f 1)" >> "${GITHUB_OUTPUT}"
       - name: Upload chart
@@ -223,7 +214,7 @@ jobs:
 
   # Builds the image of the release commit once and pushes it by digest only
   # (untagged, with SBOM and provenance attestations), for `scan` to scan and
-  # `publish` to sign and tag; checks that the app reports the release
+  # `release-image` to sign and tag; checks that the app reports the release
   # version. Digests of runs that fail (or fail the scan) are never signed or
   # tagged, but stay on Docker Hub, untagged (pullable by digest only)
   push:
@@ -250,8 +241,8 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       # OCI labels with the version, commit and source; `tags` only sets the
-      # version label (the image is tagged by digest in `publish`, after the
-      # scan)
+      # version label (the image is tagged by digest in `release-image`, after
+      # the scan)
       - name: Generate image labels
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
@@ -289,11 +280,10 @@ jobs:
   # it needs no login) with Trivy (shared action
   # `elixir-cloud-aai/.github/actions/scan-image`; fails on fixable critical
   # and high vulnerabilities), so that vulnerabilities published since CI
-  # scanned the commit block the release. Kept apart from `push` and
-  # `publish`, so that Trivy (whose binary is resolved from its release tag
-  # at run time) never runs next to the Docker Hub credentials, the
-  # `contents: write` token and the signing identity. CI uploads the results
-  # to code scanning
+  # scanned the commit block the release. Kept apart from the other jobs, so
+  # that Trivy (whose binary is resolved from its release tag at run time)
+  # never runs next to the Docker Hub credentials, the `contents: write` token
+  # and the signing identity. CI uploads the results to code scanning
   scan:
     name: Scan release image
     needs: [prepare, push]
@@ -322,19 +312,24 @@ jobs:
           category: release
           upload: "false"
 
-  publish:
-    name: Publish release
+  # Attests, signs and tags the scanned digest, and attests and signs the
+  # chart. The image is tagged last, so that a failure before leaves no tagged
+  # image. It can't create releases (no `contents: write`): `publish` does
+  release-image:
+    name: Release image
     needs: [prepare, push, scan]
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # Docker Hub secrets (required reviewer)
     environment:
       name: release
       url: ${{ github.server_url }}/${{ github.repository }}/releases/tag/${{ github.ref_name }}
     permissions:
-      contents: write # create the GitHub release
-      pull-requests: read # list the pull requests of a first release
+      contents: read
       id-token: write # Sigstore signing certificates
       attestations: write # GitHub artifact attestations
+    outputs:
+      chart_bundle_sha256: ${{ steps.sign-chart.outputs.sha256 }}
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
       DIGEST: ${{ needs.push.outputs.digest }}
@@ -348,8 +343,7 @@ jobs:
           ref: ${{ needs.prepare.outputs.sha }}
           # All tags and `main`, to determine the highest release
           fetch-depth: 0
-      # For `scripts/release_version.py`, `scripts/release_notes.py` and
-      # `scripts/release_assets.py` (standard library only); the Python
+      # For `scripts/release_version.py` (standard library only); the Python
       # version of `ci.yml`
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -396,43 +390,28 @@ jobs:
           echo "${SHA256}  ${files[0]}" | sha256sum --check --strict
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      # Assets of a published immutable release can't be replaced, and a
-      # re-run of all jobs builds a new image digest and packages the chart
-      # again, so such a run fails here, before anything is attested, signed
-      # or tagged: tags `X.Y.Z` and `latest` stay where they are. A published
-      # release must already have exactly this run's chart (and a Sigstore
-      # bundle of it, which this run makes later; see
-      # `scripts/release_assets.py`), and `X.Y.Z` must point to this run's
-      # digest (the repository is public, so no credentials are needed), as
-      # on a re-run of failed jobs, which reuses both. Drafts and new
-      # releases pass; "Create release" checks the release again (keep the
-      # fetch of the releases the same in both steps)
-      - name: Check release state
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
+      # Released images don't change: a version tag `X.Y.Z` of another digest
+      # (a re-run of all jobs builds a new one) stops the run before this
+      # digest is attested, signed or tagged, so that `X.Y.Z` and `latest` stay
+      # where they are; no such tag, or one of the same digest (a re-run of
+      # failed jobs), passes. The repository is public, so no credentials are
+      # needed. Any other error than the missing tag (e.g., a rate limit)
+      # fails too, so that the check never passes by mistake
+      - name: Check version tag
         run: |
-          releases="$(mktemp)"
-          gh api --paginate --slurp "repos/${GH_REPO}/releases?per_page=100" \
-              > "${releases}"
-          state="$(python scripts/release_assets.py precheck "${TAG}" \
-              --releases "${releases}" dist/*)"
-          state="${state#state=}"
-          echo "Release ${TAG}: ${state}"
-          if [[ "${state}" == "published" ]]; then
-              # A missing tag and a failed request (e.g., a rate limit) both
-              # fail here, apart from a tag on another digest
-              if ! manifest="$(docker buildx imagetools inspect \
-                  "${IMAGE_NAME}:${VERSION}" --format '{{ json .Manifest }}')"; then
-                  echo "::error::Release ${TAG} is published, but ${IMAGE_NAME}:${VERSION} can't be inspected: if the registry failed, re-run this job; if the tag doesn't exist, release a new patch version (tags can't be reused)"
-                  exit 1
-              fi
+          image="${IMAGE_NAME}:${VERSION}"
+          errors="$(mktemp)"
+          if manifest="$(docker buildx imagetools inspect "${image}" \
+              --format '{{ json .Manifest }}' 2> "${errors}")" && [[ -n "${manifest}" ]]; then
               actual="$(jq -r .digest <<< "${manifest}")"
               if [[ "${actual}" != "${DIGEST}" ]]; then
-                  echo "::error::Release ${TAG} is published, but ${IMAGE_NAME}:${VERSION} points to ${actual}, not to this run's digest ${DIGEST} (a re-run of all jobs builds a new image): release a new patch version (tags can't be reused)"
+                  echo "::error::${image} points to ${actual}, not to this run's digest ${DIGEST} (a re-run of all jobs builds a new image): release a new patch version (tags can't be reused)"
                   exit 1
               fi
+          elif ! grep -qF -e "${image}: not found" -e "manifest unknown" "${errors}"; then
+              cat "${errors}"
+              echo "::error::Can't check whether ${image} exists: if the registry failed, re-run the failed jobs"
+              exit 1
           fi
       - name: Log in to Docker Hub
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -453,6 +432,30 @@ jobs:
       # The signature covers the digest, and so every tag of it
       - name: Sign image
         run: cosign sign --yes "${IMAGE_NAME}@${DIGEST}"
+      # Provenance attestation (stored by GitHub) and a Sigstore bundle
+      # (`<chart>.tgz.sigstore.json`, attached to the release by `publish`)
+      # for the chart
+      - name: Attest chart provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/${{ needs.prepare.outputs.chart_file }}
+      # The SHA-256 of the bundle is for `publish` to check the downloaded one
+      # against
+      - name: Sign chart
+        id: sign-chart
+        env:
+          CHART: dist/${{ needs.prepare.outputs.chart_file }}
+        run: |
+          cosign sign-blob --yes --bundle "${CHART}.sigstore.json" "${CHART}"
+          echo "sha256=$(sha256sum "${CHART}.sigstore.json" | cut -d ' ' -f 1)" >> "${GITHUB_OUTPUT}"
+      - name: Upload chart signature
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: chart-signature
+          path: dist/${{ needs.prepare.outputs.chart_file }}.sigstore.json
+          if-no-files-found: error
+          # Re-runs replace the bundle of the earlier attempt
+          overwrite: true
       # Decided last, from freshly fetched tags (the repository is public, so
       # no credentials are needed), so that neither a re-run of an older
       # release nor a concurrent release moves `latest` back
@@ -486,129 +489,12 @@ jobs:
                   exit 1
               fi
           done
-      # Provenance attestation (stored by GitHub) and a Sigstore bundle
-      # (`<chart>.tgz.sigstore.json`, attached to the release) for the chart
-      - name: Attest chart provenance
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: dist/${{ needs.prepare.outputs.chart_file }}
-      - name: Sign chart
-        env:
-          CHART: dist/${{ needs.prepare.outputs.chart_file }}
-        run: cosign sign-blob --yes --bundle "${CHART}.sigstore.json" "${CHART}"
-      # GitHub's generated notes list the merged pull requests since the
-      # previous release in the history of the release commit (see
-      # `scripts/release_version.py`), or since the start for the first
-      # release (see "Create release"). Only tags with a published GitHub
-      # release count, so that the changes of a tag whose release failed (and
-      # was replaced by a new patch version) are listed in the next release.
-      # The script filters the tags itself and reads all of them: a filter
-      # that exits early (e.g., `grep -f` with no published releases) would
-      # kill `git tag` with SIGPIPE and fail the step under `pipefail`
-      - name: Determine the previous release
-        id: previous
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
-        run: |
-          set -o pipefail
-          published="$(mktemp)"
-          gh release list --limit 1000 --exclude-drafts --json tagName \
-              --jq '.[].tagName' > "${published}"
-          git tag -l 'v*' --merged HEAD \
-              | python scripts/release_version.py previous "${TAG}" \
-                  --published "${published}" >> "${GITHUB_OUTPUT}"
-      # Assets of a published immutable release (a repository setting) can't
-      # be added, replaced or deleted, so the release is created as a draft,
-      # gets its assets, and is published (with its notes and flags) last.
-      # Re-runs finish a draft of an earlier attempt; a release that is
-      # already published (e.g., by hand) gets no uploads, but must have all
-      # assets, or the step fails, saying what to do (see
-      # `scripts/release_assets.py`); only its title, flags and (curated)
-      # notes are updated, which stay editable. The final edit is the only
-      # one that sets `latest`
-      - name: Create release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
-          LATEST: ${{ steps.latest.outputs.latest }}
-          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
-          PREVIOUS: ${{ steps.previous.outputs.previous_tag }}
-        run: |
-          # With curated notes of the release commit, the body is the curated
-          # notes, then the generated ones (the agreed format, see
-          # `scripts/release_notes.py`); otherwise the generated ones alone.
-          # Generated on every run, so that a draft of an earlier attempt gets
-          # the notes since the current previous release
-          # Without a previous published release, GitHub's generated notes
-          # would start at an older tag of its choice, even one without a
-          # release, so the notes of a first release list all merged pull
-          # requests in the history of the release commit instead, in
-          # GitHub's format (`scripts/release_notes.py first`)
-          curated="docs/releases/${VERSION}.md"
-          notes_file="$(mktemp)"
-          if [[ -n "${PREVIOUS}" ]]; then
-              gh api "repos/${GH_REPO}/releases/generate-notes" \
-                  -f "tag_name=${TAG}" -f "previous_tag_name=${PREVIOUS}" \
-                  --jq .body > "${notes_file}"
-          else
-              pulls="$(mktemp)"
-              commits="$(mktemp)"
-              gh api --paginate --slurp \
-                  "repos/${GH_REPO}/pulls?state=closed&per_page=100" > "${pulls}"
-              git rev-list HEAD > "${commits}"
-              python scripts/release_notes.py first "${TAG}" \
-                  --repository "${GH_REPO}" --pulls "${pulls}" \
-                  --commits "${commits}" > "${notes_file}"
-          fi
-          if [[ -f "${curated}" ]]; then
-              generated="${notes_file}"
-              notes_file="$(mktemp)"
-              python scripts/release_notes.py body "${curated}" "${generated}" \
-                  > "${notes_file}"
-          fi
-          # GitHub never marks pre-releases as the latest release, so don't
-          # ask it to
-          if [[ "${PRERELEASE}" == "true" ]]; then
-              LATEST=false
-          fi
-          # All releases of the repository, drafts included, to find those of
-          # the tag
-          releases="$(mktemp)"
-          gh api --paginate --slurp "repos/${GH_REPO}/releases?per_page=100" \
-              > "${releases}"
-          state="$(python scripts/release_assets.py state "${TAG}" \
-              --releases "${releases}" dist/*)"
-          state="${state#state=}"
-          if [[ "${state}" == "none" ]]; then
-              gh release create "${TAG}" \
-                  --draft \
-                  --verify-tag \
-                  --title "${TAG}" \
-                  --notes-file "${notes_file}" \
-                  --prerelease="${PRERELEASE}"
-          fi
-          edit=(--title "${TAG}" --prerelease="${PRERELEASE}" --latest="${LATEST}")
-          # Uploads to drafts may replace the assets of an earlier attempt.
-          # The notes of a published release are replaced only by curated
-          # ones (generated ones are left as they are)
-          if [[ "${state}" != "published" ]]; then
-              gh release upload "${TAG}" dist/* --clobber
-              edit+=(--notes-file "${notes_file}")
-          elif [[ -f "${curated}" ]]; then
-              edit+=(--notes-file "${notes_file}")
-          fi
-          # Publishes a draft
-          gh release edit "${TAG}" "${edit[@]}" --draft=false
 
   # Registers the image at Pubgrade (publish mode, elixir-cloud-aai/Pubgrade#33)
   # with Pubgrade's action `actions/notify`, which notifies the subscribed
-  # deployments. It needs `publish`, the job that tags the image `X.Y.Z`, so
-  # that the deployments find the tag; as `publish` also creates the GitHub
-  # release, a failure there skips this job, and re-running the failed jobs
-  # runs it after `publish` passed. Nothing waits for it. The action checks
+  # deployments. It needs `release-image`, the job that tags the image
+  # `X.Y.Z`, so that the deployments find the tag. It doesn't wait for the
+  # GitHub release (`publish`), and nothing waits for it. The action checks
   # its inputs, masks the token and retries only requests that never reached
   # Pubgrade (no connection), so that one run registers the build at most
   # once; a failed run says so, and re-running this job sends it again. The
@@ -626,14 +512,14 @@ jobs:
   # them.
   notify:
     name: Notify Pubgrade
-    needs: [prepare, publish]
+    needs: [prepare, release-image]
     if: vars.PUBGRADE_URL != '' && vars.PUBGRADE_REPOSITORY_ID != ''
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: release
     permissions: {}
     steps:
-      # The image and tag that `publish` tagged (`IMAGE_NAME` without the
+      # The image and tag that `release-image` tagged (`IMAGE_NAME` without the
       # registry, as Pubgrade expects it), e.g.
       # `elixircloud/cloud-registry:1.2.3rc1`
       - name: Notify Pubgrade
@@ -644,3 +530,81 @@ jobs:
           token: ${{ secrets.PUBGRADE_TOKEN }}
           image: ${{ vars.DOCKERHUB_ORG || 'elixircloud' }}/cloud-registry:${{ needs.prepare.outputs.version }}
           git-tag: ${{ github.ref_name }}
+
+  # Creates the GitHub release of the tag with the shared action
+  # `publish-release`: the curated notes of the release commit
+  # (`docs/releases/<version>.md`), then GitHub's generated notes, with the
+  # chart and its Sigstore bundle attached (as a draft that gets the files
+  # and is published last, as assets of a published immutable release can't be
+  # added). No environment, secrets or signing identity: it only needs
+  # `contents: write`. One at a time, as the action decides from the
+  # published releases whether this one becomes the latest release
+  publish:
+    name: Publish release
+    needs: [prepare, release-image]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: ${{ github.workflow }}-publish-release
+      cancel-in-progress: false
+    permissions:
+      contents: write # create the GitHub release
+    steps:
+      # The commit checked by `prepare` (for the curated notes); release tags
+      # cannot be moved (tag ruleset)
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.prepare.outputs.sha }}
+      - name: Download chart
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: chart
+          path: dist/
+      - name: Download chart signature
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: chart-signature
+          path: dist/
+      # As in `release-image`: exactly the chart of `prepare` and the bundle of
+      # `release-image` (names and checksums), and nothing else in `dist/`
+      - name: Check chart and signature
+        env:
+          FILE: ${{ needs.prepare.outputs.chart_file }}
+          SHA256: ${{ needs.prepare.outputs.chart_sha256 }}
+          BUNDLE_SHA256: ${{ needs.release-image.outputs.chart_bundle_sha256 }}
+        run: |
+          if [[ ! "${FILE}" =~ ^cloud-registry-[0-9A-Za-z.+-]+\.tgz$ ]]; then
+              echo "::error::Invalid chart file name '${FILE}'"
+              exit 1
+          fi
+          for checksum in "${SHA256}" "${BUNDLE_SHA256}"; do
+              if [[ ! "${checksum}" =~ ^[0-9a-f]{64}$ ]]; then
+                  echo "::error::Invalid checksum '${checksum}' of the chart or its signature"
+                  exit 1
+              fi
+          done
+          shopt -s nullglob dotglob
+          files=(dist/*)
+          expected=("dist/${FILE}" "dist/${FILE}.sigstore.json")
+          if [[ "${files[*]}" != "${expected[*]}" ]]; then
+              echo "::error::Expected ${expected[*]} in dist/, found: ${files[*]}"
+              exit 1
+          fi
+          echo "${SHA256}  dist/${FILE}" | sha256sum --check --strict
+          echo "${BUNDLE_SHA256}  dist/${FILE}.sigstore.json" \
+              | sha256sum --check --strict
+      # A draft of the tag (e.g., of an attempt that failed without deleting
+      # it) fails the step: delete it and re-run the failed jobs. If the
+      # release exists already, the step passes only if it has these notes,
+      # flags and assets (e.g., created by an attempt that didn't report it)
+      - name: Create release
+        uses: elixir-cloud-aai/.github/actions/publish-release@dcd7fa1486ed33b3d7f680d00510de71bfbfb82e # v1.3.0
+        with:
+          notes: docs/releases/${{ needs.prepare.outputs.version }}.md
+          commit: ${{ needs.prepare.outputs.sha }}
+          prerelease: ${{ needs.prepare.outputs.prerelease }}
+          assets: |
+            dist/${{ needs.prepare.outputs.chart_file }}
+            dist/${{ needs.prepare.outputs.chart_file }}.sigstore.json
