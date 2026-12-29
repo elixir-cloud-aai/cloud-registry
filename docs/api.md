@@ -506,8 +506,9 @@ the upcoming new version of the Service Registry specification.
 
 Importing is the recommended way to register a service: `POST /services/import`
 fetches the service info of a service and returns the values for a registration,
-which users can edit before registering them (`POST /services`). Nothing is
-stored. It needs a login.
+which users can edit before registering them (`POST /services`). It stores no
+service, but failed imports are recorded for a limited time, with the user and, if
+valid, the URL (see [Failed operations](#failed-operations)). It needs a login.
 
 ```bash
 curl -X POST "http://localhost:8080/ga4gh/registry/v1/services/import" \

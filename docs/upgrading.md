@@ -26,10 +26,10 @@ example, `https://login.example.org/oidc/|abc123` instead of `abc123`. Before, a
 deployment that trusts a single issuer stored its users bare: their roles on
 services, roles granted via the permissions API, the service types they
 added, the services they registered (for the [limit of services per
-user](configuration.md#services-per-user)), their display names, the
-[invitations](access-control.md#invitations) they created or accepted, and
-their [failed operations](api.md#failed-operations). These then no longer
-match them. Choose one of these before you upgrade:
+user](configuration.md#services-per-user)), their display names, and the
+[invitations](access-control.md#invitations) they created or accepted. These then
+no longer match them, so without one of the following, the users lose their roles.
+Back up the database and choose one before you upgrade:
 
 - **Recommended for existing deployments:** keep the subjects of the issuer
   bare (`namespace: ""`), so that nothing needs to be migrated and user
@@ -49,20 +49,88 @@ match them. Choose one of these before you upgrade:
   issuers](#several-token-issuers) (`python -m
   cloud_registry.namespace_subjects <namespace>`; the argument is the
   namespace, by default the issuer). Users who gave owners their identifier
-  (`userId` of `GET /me`) must give the namespaced one from then on. Choose
+  (`userId` of `GET /me`) must give the namespaced one from then on. Before you
+  upgrade, prepare for the [memory](#memory-for-the-migration) and the
+  [slashes](#slashes-in-user-identifiers) that this needs (see below). Choose
   this if subjects of the issuer contain `|` (for example, `auth0|123`) and you
   may trust a second issuer later: FOCA then refuses such subjects if they are
   bare (`401 Unauthorized`).
 
-If bare users are stored while the issuer namespaces its subjects, FOCA warns on
-startup and suggests its command `foca namespace-subjects`. Use the app's
-migration instead: FOCA's command only rewrites the roles, not the other stored
-users listed above. If you ran it already, run the app's migration, too.
+### Memory for the migration
+
+The migration, also with `--dry-run`, loads the app a second time in the app's
+container: about 165 MiB in total with one Gunicorn worker (measured: 95 MiB for the
+app alone, at most 163 MiB with the migration). It needs a memory limit of at least
+256 MiB, which is the new default of the Helm chart (before, 128 MiB). If you set
+`cloudRegistry.resources` yourself, or don't use the chart, raise the limit before you
+upgrade; with less, the migration or the app may be stopped for lack of memory, also
+in a dry run. If that happens, raise the limit and run the migration again: it keeps
+what it has namespaced already.
+
+### Slashes in user identifiers
+
+By default, namespaced identifiers contain the URL of the issuer, and so do the paths
+in which owners name users (`/services/{serviceId}/permissions/users/{userId}`). All
+proxies in front of the app must pass encoded slashes (`%2F`) on unchanged and must
+not merge adjacent slashes; otherwise, granting a role to these users returns `400 Bad
+Request` (code `unknown-user`), and revoking one `404 Not Found`. Some proxies change
+such paths by default, for example, Envoy Gateway: see [Encoded
+slashes](deployment.md#encoded-slashes) for its settings. If you can't configure a
+proxy accordingly, give the issuer a short `namespace` without slashes (for example,
+`login`):
+
+- It only helps if the issuer's subjects contain no slashes themselves. If they do, the
+  proxies must keep them in any case, also if you keep the subjects bare: with
+  `https://` merged to `https:/`, a role may even be granted to an identifier that
+  belongs to nobody, without an error.
+- No subject of the issuer may start with the namespace and a `|` (for example, no
+  subject `login|123` with the namespace `login`): the migration would take such a stored
+  user for namespaced already, and the user with the subject `123` would get their roles.
+- Set it in the same rollout as the new version, not before (1.0.0rc2 applies it, too, so
+  users would lose their roles until the migration), and run the migration with it. It
+  must not change later.
+
+### Startup warning of bare users
+
+FOCA logs the warning "Stored policy rules name users without the namespace of a trusted
+issuer" on startup and suggests its command `foca namespace-subjects`. **Don't use that
+command:** it only rewrites the roles, not the other stored users listed above. What to
+do depends on whose users these are, so look at the stored rules first (for example,
+with the [permissions API](operations.md#permissions-api)):
+
+- **Bare users** (for example, `user:abc123`), right after the upgrade of a deployment
+  that trusted a single issuer without a `namespace`: these users have lost their roles.
+  Run the app's migration (`python -m cloud_registry.namespace_subjects <namespace>`, see
+  above), also if you ran FOCA's command already. Or, if no user has used the new version
+  yet and you didn't run FOCA's command, set `namespace: ""` for the issuer and restart
+  the app.
+- **Users with the namespace of another issuer** (for example,
+  `user:https://login.other.org/|abc123`), which the app no longer trusts, or whose
+  `namespace` changed: do neither. `namespace: ""` would take the roles of the users of the
+  trusted issuer, and the migration would add its namespace to the users of the other one.
+  Trust the other issuer again with its former namespace, or delete the rules.
+
+If the rules name both, don't run the migration until the second kind is resolved.
+
+**Don't set `namespace: ""` once users have used the new version,** or after either
+command: what is stored with namespaced identifiers since then no longer matches its
+users, and no command turns it back. If you grant the roles again as an admin, the rest
+still doesn't match: the numbers of services that count for the [limit of services per
+user](configuration.md#services-per-user) (users can exceed it), added service types,
+display names, invitations and failed operations. To keep the subjects bare nevertheless,
+stop the app, restore a backup of the database from before the upgrade, and set
+`namespace: ""` before you start the new version again; changes since the backup are
+lost. If you have set it too late already, remove it again and run the migration, which
+namespaces what was stored bare and keeps the rest.
+
+### Going back
 
 Before you go back to an earlier version after the migration, set `namespace:
 https://login.example.org/oidc/` (the namespace that you migrated to) for the
 issuer: earlier versions keep the subjects of a single issuer bare unless it has
 a `namespace`, so that all users would lose their roles.
+
+### Other changes of FOCA
 
 Also check:
 
@@ -91,13 +159,39 @@ Also check:
   parameters and fields with a `pattern` ending in `$`, for example, page tokens
   (`pageToken`), whose `detail` is now FOCA's.
 
+### Image
+
 The image no longer has these findings of the FOCA 0.22.0 base image, all of them
 fixed in its Debian packages: CVE-2026-124851 (`libzstd1`), CVE-2026-136270
 (glibc), CVE-2026-107494 and CVE-2026-124709 (OpenSSL), and CVE-2026-150246
-(shadow-utils). It also has wcmatch 13.0.2, which fixes CVE-2026-141598. The size limit of request bodies
-(`server.max_content_length`, 1 MiB) stays as it is.
+(shadow-utils). It also has wcmatch 13.0.2, which fixes CVE-2026-141598.
 
-**Sync now:** [syncs that users start](api.md#synced-services) (`PUT
+### Requests
+
+The size limit of request bodies (`server.max_content_length`, 1 MiB) stays as it is.
+The image now has Gunicorn 27 (from 26), which rejects some requests with `400 Bad
+Request` that it accepted before:
+
+- Paths with raw non-ASCII characters: clients must percent-encode user identifiers
+  and groups in paths (for example, with `encodeURIComponent()`), as URLs require.
+- Requests with a `Transfer-Encoding` that doesn't end with `chunked`, for example,
+  `identity`: clients must not send it.
+
+After a `413 Content Too Large`, the connection is often closed, although the response
+doesn't announce it, so the next request of a client that reuses the connection can fail:
+send it again on a new connection (see
+[foca#897](https://github.com/elixir-cloud-aai/foca/issues/897)).
+
+### Front end
+
+The latest release of
+[cloud-registry-ui](https://github.com/elixir-cloud-aai/cloud-registry-ui) at the time of
+this release, 1.0.0-rc2, hasn't been tested with this version, and doesn't show [failed
+operations](#failed-operations).
+
+### Sync now
+
+[Syncs that users start](api.md#synced-services) (`PUT
 /services/{serviceId}/sync`) fetch each service at most once a minute; sooner,
 they return `429 Too Many Requests` with `Retry-After`, without a fetch. Clients
 that offer "sync now" should say when to try again. The time of the last one per
@@ -108,13 +202,30 @@ it hold from the start, upgrade with the app scaled to 0 replicas. The minute,
 like the other limits and the claims of syncs, relies on the clocks of the
 replicas being in sync (e.g., NTP, as on Kubernetes nodes).
 
-**Failed operations:** failed imports, registrations, updates and syncs are recorded
-in the new collection `failures` and listed by [`GET
-/failures`](api.md#failed-operations), for admins, owners and the users who acted.
-The app creates the collection on startup, with a TTL index that removes failures
-after 30 days (`custom.endpoints.services.failures.keep_days`, see [Failed
-operations](configuration.md#failed-operations)), and the rule `list-failures` lets
-authenticated users list them. Nothing to do.
+### Failed operations
+
+Failed imports, registrations, updates and syncs are recorded in the new collection
+`failures` and listed by [`GET /failures`](api.md#failed-operations), for admins, owners
+and the users who acted. The app creates the collection on startup, with a TTL index
+that removes failures after 30 days
+(`custom.endpoints.services.failures.keep_days`, see [Failed
+operations](configuration.md#failed-operations)). They name the users who acted, so check
+the default against your privacy statement.
+
+The new rule `list-failures` lets authenticated users list failures:
+
+- Overlays that give `security.access_control.policies` as a list replace all rules of the
+  base config, so add the rule, or `GET /failures` returns `403 Forbidden` to all but
+  admins:
+
+    ```yaml
+    - [p, "*", /ga4gh/registry/v1/failures, GET]
+    ```
+
+- Each instance of the app stores its configured rules when it starts, in place of those
+  stored before. So if an instance of 1.0.0rc2 restarts during a rolling upgrade, it removes
+  the rule for all instances, until the next one of this version starts. To rule that out,
+  upgrade with the app scaled to 0 replicas, or restart the app once after the rollout.
 
 ## From 1.0.0rc1
 
@@ -664,7 +775,10 @@ accepted, as their creators seem to be no longer owners):
 
 - **Recommended:** keep the subjects of the issuer trusted so far bare
   (`namespace: ""`), so that nothing needs to be migrated. Its users keep
-  their identifiers, and those of the new issuer are namespaced.
+  their identifiers, and those of the new issuer are namespaced. This is only for
+  subjects that are stored bare: don't set it for an issuer whose users are stored
+  namespaced already (see [Startup warning of bare
+  users](#startup-warning-of-bare-users)).
 - **Otherwise:** after the config change, namespace the stored identifiers
   of the issuer trusted so far with the migration of the image, with the
   app's new config (e.g., in a pod of the app, whose deployment name
@@ -683,21 +797,23 @@ accepted, as their creators seem to be no longer owners):
     python -m cloud_registry.namespace_subjects https://login.example.org/oidc/
   ```
 
-  The argument is the namespace of the issuer trusted so far (by default,
-  the issuer). It must not be what the issuer's subjects start with before a `|` (for
-  example, `auth0` for `auth0|123`): the migration would take these for
-  namespaced already. Its users lack their roles from the rollout until the
-  migration, so run it right after the rollout, while users don't change
-  roles or accept invitations (e.g., announce a short maintenance window):
-  a role granted to a user in between is added to the user's stored one instead of
-  replacing it, roles revoked during the migration may be restored by it, invitations
-  accepted during it may be deleted or stay claimed although their role
-  wasn't granted (create new ones then), and requests that store display
-  names may fail (clients can retry them). Running app instances
-  load the changed rules on their next request. Configured rules that name
-  bare users (`security.access_control.policies`) are counted, but not
-  changed: namespace them in the config. The migration can be run again
-  (namespaced identifiers are kept).
+  The argument is the namespace of the issuer trusted so far (by default, the issuer).
+  It must not be what the issuer's subjects start with before a `|` (for example,
+  `auth0` for `auth0|123`): the migration would take these for namespaced already, and
+  the user with the subject `123` would get their roles. Its users lack their roles from
+  the rollout until the migration, so run it right after the rollout, while users don't
+  change roles, accept invitations, or register or delete services (e.g., announce a
+  short maintenance window): a role granted to a user in between is added to the user's
+  stored one instead of replacing it, roles revoked during the migration may be restored
+  by it, invitations accepted during it may be deleted or stay claimed although their
+  role wasn't granted (create new ones then), and requests that store display names may
+  fail (clients can retry them). A service deleted during the migration may still count
+  for the [limit of services per user](configuration.md#services-per-user) of the user
+  who registered it, until the app restarts, which corrects the numbers (`kubectl
+  rollout restart deploy/cloud-registry`). Running app instances load the changed rules
+  on their next request. Configured rules that name bare users
+  (`security.access_control.policies`) are counted, but not changed: namespace them in
+  the config. The migration can be run again (namespaced identifiers are kept).
 
 ## Stored services
 

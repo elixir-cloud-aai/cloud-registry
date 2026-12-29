@@ -13,9 +13,10 @@ Access control is implemented with
 
 ## Authentication
 
-Read operations (`GET`, except `/services/{serviceId}/permissions` and `/me`,
-see the [table of endpoints](api.md)) are public by default (see [Requiring
-login for reads](#requiring-login-for-reads)). All other operations require
+Read operations (`GET`) that the [table of endpoints](api.md) lists for anyone are
+public by default (see [Requiring login for reads](#requiring-login-for-reads)). All
+other operations, including reads of, for example, `/me`, `/notifications` and
+`/failures`, require
 an access token of a trusted issuer, sent as a bearer token:
 
 ```bash
@@ -210,7 +211,10 @@ while no rule lets them grant roles to users. More on the two rules of roles:
   other users the roles `owner` or `maintainer` on them, by their user
   identifier (`userId` of `GET /me`: the `sub` claim, [namespaced by
   issuer](configuration.md#user-identifiers) as `<namespace>|<sub>`, unless
-  the issuer keeps it bare; encode it in URLs, slashes may also be kept).
+  the issuer keeps it bare). Percent-encode it in URLs, slashes included (`%2F`),
+  for example, with `encodeURIComponent()`; proxies in front of the app must keep
+  encoded slashes and not merge slashes (see [User
+  identifiers](configuration.md#user-identifiers)).
   Users named without the namespace of a trusted issuer are refused (`400 Bad
   Request`, code `unknown-user`):
 
@@ -254,7 +258,8 @@ owners, which the registry's endpoints neither list nor manage.
 
 Owners can also grant these roles to **groups** they are members of, by the
 group (a value of the group claim, e.g., a group of the team that runs the
-service), URL-encoded in the path; all members of the group then have the
+service), percent-encoded in the path, slashes included (which [proxies must
+keep](configuration.md#user-identifiers)); all members of the group then have the
 role, so team changes are handled centrally in the identity provider instead
 of per service:
 
