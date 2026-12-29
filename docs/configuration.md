@@ -152,14 +152,15 @@ the display names of users. `GET /me` returns the identifier (`userId`), which
 owners use to grant roles (see [Roles on
 services](access-control.md#roles-on-services)).
 
-An issuer can have a `namespace` of its own (for example, `ls`; it must not
-change later, nor be what subjects of the issuer start with before a `|`), or `namespace: ""`, which keeps the identifiers of its users bare
-(the `sub` claim), as FOCA did before 0.23 for a single trusted issuer. The
-empty namespace is meant for deployments that stored bare identifiers before
-(see [Upgrading](upgrading.md#from-100rc2)); FOCA's [migration
+An issuer can have a `namespace` of its own (for example, `ls`; it must not change
+later, nor be what subjects of the issuer start with before a `|`: with `ls`, the
+subject `123` would be the same user as a stored bare subject `ls|123`), or `namespace:
+""`, which keeps the identifiers of its users bare (the `sub` claim), as FOCA did before
+0.23 for a single trusted issuer. The empty namespace is meant for deployments that
+stored bare identifiers before (see [Upgrading](upgrading.md#from-100rc2)); FOCA's
+[migration
 guide](https://foca.readthedocs.io/en/v0.25.0/migration-0.23/#subjects-are-always-namespaced-by-issuer)
-says that it will be reconsidered for FOCA 1.0, so new deployments shouldn't
-use it:
+says that it will be reconsidered for FOCA 1.0, so new deployments shouldn't use it:
 
 ```yaml
 security:
@@ -173,6 +174,21 @@ Roles can't be granted to users named without the namespace of a trusted issuer:
 they are refused with `400 Bad Request` and the code `unknown-user` (since FOCA
 0.24). Only the namespace is checked, not whether the user exists; and nothing is
 refused if the only trusted issuer has `namespace: ""`.
+
+**Slashes:** identifiers are parts of the paths in which owners name users, and with the
+issuer as namespace, they contain slashes. So all proxies in front of the app must pass
+encoded slashes (`%2F`) in paths on unchanged, and must not merge adjacent slashes
+(`https://` to `https:/`). Otherwise, the app gets another identifier: roles can't be
+granted to these users (`400 Bad Request`, code `unknown-user`) or revoked (`404 Not
+Found`). Some proxies change such paths by default, for example, Envoy Gateway; see
+[Encoded slashes](deployment.md#encoded-slashes) for its settings. If you can't
+configure a proxy accordingly, give the issuer a short `namespace` without slashes, for
+example, `login`, before any users are stored or
+[migrated](upgrading.md#slashes-in-user-identifiers). This doesn't help if the issuer's
+subjects contain slashes themselves: the proxies must then keep them, whatever the
+namespace. Nor may any subject start with the namespace and a `|` (see above). Proxies
+must also keep the slashes of groups in the paths of [roles of
+groups](access-control.md#roles-of-groups), whatever the namespace.
 
 ## Several token issuers
 
@@ -605,7 +621,8 @@ options](https://gunicorn.org/reference/settings/) (e.g., `--workers 2
 --threads 8`); Docker Compose passes it on from the host, and the Helm chart
 sets it from its `cloudRegistry.gunicorn` values.
 
-Each worker loads the whole app (about 55 MiB of memory), with its own
+Each worker loads the whole app (about 55 MiB of memory, on top of about 45 MiB
+of Gunicorn's main process), with its own
 database client, and runs the startup checks (e.g., of the service info and
 the admin groups); if they fail, Gunicorn exits. Gunicorn always listens on
 `0.0.0.0:8080` (its `bind` setting): `server.host` and `server.port` of the

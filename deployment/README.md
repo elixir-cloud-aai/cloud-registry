@@ -298,6 +298,24 @@ app](https://github.com/elixir-cloud-aai/foca/blob/chart-v0.4.0/docs/helm-chart.
 OpenShift Routes don't limit request bodies; only the app's limit applies
 there.
 
+### Encoded slashes
+
+User identifiers are parts of paths (`PUT` and `DELETE`
+`/services/<id>/permissions/users/<user-id>`), and by default contain slashes, as
+they start with the URL of the issuer (see [User
+identifiers](https://cloud-registry.readthedocs.io/en/latest/configuration/#user-identifiers));
+groups may, too. All proxies in front of the app (ingress controller, Gateway, load
+balancer, web application firewall) must therefore pass encoded slashes (`%2F`) in
+paths on unchanged, and must not merge adjacent slashes (`https://` to `https:/`).
+Otherwise, owners can't grant roles to these users (`400 Bad Request`, code
+`unknown-user`) or revoke them (`404 Not Found`). For Envoy Gateway, which changes
+such paths by default, see [Gateway API](#gateway-api). If you can't configure a
+proxy accordingly, give the issuer a short `namespace` without slashes; choose it
+before any users are stored or [migrated](#to-app-version-100rc3), as it must not
+change later. This only helps if the subjects of the issuer contain no slashes
+themselves, and no subject may start with the namespace and a `|` (for example, no
+subject `login|123` with the namespace `login`), as it would be taken for another user.
+
 ### TLS
 
 The app advertises HTTPS URLs on port 443 (e.g., in `Location` headers; see
@@ -389,6 +407,43 @@ API](https://github.com/elixir-cloud-aai/foca/blob/chart-v0.4.0/docs/helm-chart.
 in FOCA's documentation for examples, e.g., for Envoy Gateway, and for the
 NetworkPolicy peers of the Gateway's proxies. Helm's notes after installing
 show how to check that the route was accepted.
+
+The Gateway must also pass encoded slashes (`%2F`) in paths on unchanged and
+must not merge adjacent slashes, as [every proxy](#encoded-slashes) in front of
+the app. Envoy Gateway does neither by default: it [decodes encoded slashes and
+redirects, and merges
+slashes](https://gateway.envoyproxy.io/docs/api/extension_types/#pathsettings).
+Change both with a `ClientTrafficPolicy` in the namespace of the Gateway. **If one
+already targets the Gateway or its listener, add `path` to that one instead:** these
+policies aren't merged, so a new one for a listener replaces that of the Gateway there,
+with all its settings (for example, for TLS or client addresses).
+
+```yaml
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: ClientTrafficPolicy
+metadata:
+  name: keep-paths
+  namespace: gateway-system
+spec:
+  targetRefs:
+  - group: gateway.networking.k8s.io
+    kind: Gateway
+    name: gateway
+    sectionName: https
+  path:
+    escapedSlashesAction: KeepUnchanged
+    disableMergeSlashes: true
+```
+
+It applies to all routes of the listener (`sectionName`; without it, of the whole
+Gateway), so on a shared Gateway, check that no other app relies on normalized
+paths, for example, for rules that restrict access by path, or give the registry a
+listener of its own. Check that the policy is in effect (its condition
+`Accepted` is `True`, and it isn't `Overridden`):
+
+```bash
+kubectl describe clienttrafficpolicy keep-paths -n gateway-system
+```
 
 ### OpenShift Route
 
@@ -568,9 +623,16 @@ create its own MongoDB client after forking) or `--graceful-timeout` (set
 `gracefulTimeout`, from which the termination grace period is derived), also
 abbreviated or as `--option=value`.
 
-Each worker loads the whole app (about 55 MiB of memory; the default memory
-limit, 128 MiB, fits one), so raise `cloudRegistry.resources` before
-raising `workers`, or raise `threads` instead. Each worker runs the app's
+Each worker loads the whole app (about 55 MiB of memory), on top of Gunicorn's
+main process (about 45 MiB), so the app needs about 100 MiB with one worker. The
+[migration of stored users](https://cloud-registry.readthedocs.io/en/latest/upgrading/#several-token-issuers)
+(`python -m cloud_registry.namespace_subjects`, also with `--dry-run`) runs in the
+same container and loads the app once more: about 165 MiB in total with one
+worker. The default memory limit, 256 MiB, fits both with some reserve; the
+request, 128 MiB, covers the app alone. If you set
+`cloudRegistry.resources` yourself, keep the limit at 256 MiB or more for the
+migration. Add about 55 MiB for each further worker before raising `workers`, or
+raise `threads` instead. Each worker runs the app's
 startup checks; if they fail, Gunicorn exits and the container restarts
 (see the logs: `kubectl logs deploy/<app> -n <namespace> --previous`).
 
@@ -962,7 +1024,7 @@ for all changes; for Helm releases:
 - **Going back:** `helm rollback` needs the database of the earlier version, as
   it was.
 
-### To the next app version
+### To app version 1.0.0rc3
 
 The app now builds on FOCA 0.25, which namespaces the identifiers of users by
 issuer (since 0.23) also if only one issuer is trusted (see [User
@@ -973,7 +1035,9 @@ unless you choose one of these (see [From
 for all changes):
 
 - **Keep the identifiers bare** (recommended for existing releases): give the
-  issuer `namespace: ""` in the values file before you upgrade:
+  issuer `namespace: ""` in the values file before you upgrade, not after users have
+  used the new version (see [Startup warning of bare
+  users](https://cloud-registry.readthedocs.io/en/latest/upgrading/#startup-warning-of-bare-users)):
 
   ```yaml
   config:
@@ -985,19 +1049,39 @@ for all changes):
   ```
 
 - **Namespace the stored identifiers:** upgrade, then run the migration in a
-  pod of the app right after the rollout (first with `--dry-run`, which only
+  pod of the app right after the rollout. Before you upgrade:
+
+    - **Memory:** the migration, also with `--dry-run`, loads the app a second
+      time in the container and needs a memory limit of at least 256 MiB. This is
+      the new default; if your values file sets `cloudRegistry.resources`, raise
+      `limits.memory` to `256Mi` or more (with more than one Gunicorn worker, see
+      [Server](#server)). With less, Kubernetes may stop the migration or the app.
+    - **Proxies:** the identifiers contain slashes unless you give the issuer a
+      `namespace` without them, so check that your proxies [keep
+      them](#encoded-slashes), or choose such a namespace now, and set it in the same
+      `helm upgrade` as the new version, not before (1.0.0rc2 applies it, too, so
+      users would lose their roles until the migration). It must not change later, and
+      it has [limits](#encoded-slashes) if subjects contain slashes or `|`.
+
+  Then run it (first with `--dry-run`, which only
   counts them; `deploy/cloud-registry` is the app Deployment of the release
-  `cloud-registry`, see [Names and labels](#names-and-labels) for others):
+  `cloud-registry`, see [Names and labels](#names-and-labels) for others), with the
+  issuer's `namespace` as argument if you set one:
 
   ```bash
   kubectl exec deploy/cloud-registry -n <namespace> -- \
     python -m cloud_registry.namespace_subjects https://login.example.org/oidc/
   ```
 
-  Don't use `foca namespace-subjects`, which FOCA's startup warning suggests: it
-  only rewrites the roles. `helm rollback` restores the earlier values, too: after the migration,
-  use `helm upgrade` with the earlier chart version instead, and give the issuer
-  `namespace: https://login.example.org/oidc/`. Without it, earlier versions keep
+  Run it while users don't change roles, accept invitations, or register or delete
+  services. A service deleted meanwhile may still count for the limit of services of
+  its user until the app restarts (`kubectl rollout restart deploy/cloud-registry -n
+  <namespace>`), which corrects the numbers.
+
+  `helm rollback` restores the earlier values, too: after the migration,
+  use `helm upgrade` with the earlier chart version instead, and give the issuer the
+  namespace that you migrated to (here,
+  `namespace: https://login.example.org/oidc/`). Without it, earlier versions keep
   the subjects bare, so that all users would lose their roles.
 
 Values files whose `config.security.access_control.policies` name bare users
@@ -1005,6 +1089,33 @@ Values files whose `config.security.access_control.policies` name bare users
 the app refuses to start otherwise. Roles can no longer be granted to users that
 no trusted issuer has, for example, bare users while the issuer namespaces its
 subjects (`400 Bad Request`).
+
+If the app logs on startup that "Stored policy rules name users without the
+namespace of a trusted issuer", don't run `foca namespace-subjects`, which this warning
+of FOCA suggests: it only rewrites the roles. See [Startup warning of bare
+users](https://cloud-registry.readthedocs.io/en/latest/upgrading/#startup-warning-of-bare-users)
+for what to do instead, which depends on the users that the rules name.
+
+Also check:
+
+- **Policies:** values files that give `config.security.access_control.policies` as
+  a list replace the rules of the app, so add the new rule `list-failures`, or `GET
+  /failures` returns `403 Forbidden` to all but admins:
+
+  ```yaml
+  - [p, "*", /ga4gh/registry/v1/failures, GET]
+  ```
+
+- **Rollout:** pods store the configured rules when they start. If a pod of the
+  earlier version restarts during a rolling upgrade, it removes the new rule for all
+  pods, until the next pod of this version starts. To rule that out, upgrade with the
+  app scaled to 0 replicas, or restart the app once after the rollout
+  (`kubectl rollout restart deploy/cloud-registry -n <namespace>`).
+- **Memory limit:** the default limit of the app rises from 128 MiB to 256 MiB, with
+  the request still at 128 MiB. Check resource quotas and limit ranges of the
+  namespace. As the limit now exceeds the request, the pod's [quality of service
+  class](https://kubernetes.io/docs/concepts/workloads/pods/pod-qos/) is `Burstable`
+  instead of `Guaranteed`; to keep the latter, set both to `256Mi`.
 
 ## Probes
 
