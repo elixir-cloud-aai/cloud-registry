@@ -1,4 +1,4 @@
-"""Check curated release notes and build the body of a GitHub release.
+"""Check curated release notes.
 
 Release notes follow the format agreed for all repositories of the
 organization (see "Versioning and releases" in `docs/development.md`):
@@ -16,38 +16,29 @@ The release body never changes, so curated notes must not link to versions
 that move (`UNVERSIONED`, e.g., the latest docs or branch `dev`), but to the
 release's (e.g., `/en/vX.Y.Z/`, `blob/vX.Y.Z/`). Relative links (e.g.,
 `../upgrading.md`), which work in the docs built from `docs/releases/`, don't
-work in the release body, so curated notes link with full URLs (or within
-the page, `#...`).
+work in the release body, and `publish-release` (below) rejects links within
+the page (`#...`), too, so curated notes link with full URLs.
 
 The curated notes (`docs/releases/<version>.md`) hold parts 1 and 2; the
-release workflow (`.github/workflows/release.yml`) adds parts 3 and 4 from
-GitHub's `generate-notes` API, or, for a first release, from `first`.
+release workflow (`.github/workflows/release.yml`) adds parts 3 and 4 with
+the shared action `publish-release` of `elixir-cloud-aai/.github`, which
+checks the notes, too, but only once the tag exists, which can't be moved.
+This script, which the CI job "Release readiness" runs before, therefore
+rejects all that the action rejects (`SHARED_RELATIVE` and `UNFINISHED` are
+its patterns), and also links to versions that move and relative links that
+the action doesn't find.
 
 Commands:
     `check <notes>`: check the structure of curated notes.
-    `body <notes> <generated>`: check curated notes, then print the body of
-        the release to standard output: the curated notes, then the
-        generated notes (the `body` of the `generate-notes` response, in a
-        file).
-    `first <tag> --repository <owner/repo> --pulls <file> --commits <file>`:
-        print generated notes of a first release (no published release
-        before it) in GitHub's format, listing all merged pull requests in
-        the history of the release commit (see `first_release_notes`), from
-        the closed pull requests of the API (`gh api --paginate --slurp`)
-        and the commits of the release (`git rev-list`, one SHA per line).
-    `require <version> [--releases <dir>]`: fail if the curated notes of a
-        release (`<dir>/<version>.md`, by default in `docs/releases/`) are
-        missing, unless no other release has notes (see `missing_notes`).
 
-Errors (and warnings) are printed as GitHub annotations to standard error.
+Errors are printed as GitHub annotations to standard error.
 Only the stdlib is used, so the workflow runs it without installing the app.
 """
 
 import argparse
 import bisect
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
-import json
 from pathlib import Path
 import re
 import sys
@@ -63,8 +54,6 @@ SECTIONS = (
 )
 # Added by the release workflow, after the curated sections
 COMMITS = "Commits"
-# Header of GitHub's generated notes, which is dropped
-WHATS_CHANGED = "## What's Changed"
 # Start of the last line of GitHub's generated notes, which the curated notes
 # must not have
 FULL_CHANGELOG = "**Full Changelog**"
@@ -91,13 +80,6 @@ BULLETS_ONLY = "Sections hold bullets only, e.g., - <change> (#12, #34)"
 # Docs on Read the Docs and repository on GitHub, and links to versions of
 # them that move, as in `scripts/chart_readme.py` (copied, so that each
 # script runs on its own; the tests check that they match)
-# Names of curated notes: `<version>.md`, for release versions as the
-# release workflow accepts them (`TAG` of `scripts/release_version.py`)
-NOTES_NAME = re.compile(
-    r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
-    r"(?:(?:a|b|rc)(?:0|[1-9][0-9]*))?\.md",
-    re.ASCII,
-)
 DOCS_HOST = "cloud-registry.readthedocs.io"
 REPOSITORY = "elixir-cloud-aai/cloud-registry"
 _MOVING = r"(?![\w.-])"
@@ -146,13 +128,24 @@ SRCSET_URL = re.compile(r"(?:^|,)\s*([^\s,]+)", re.ASCII)
 # Whitespace around link targets (ASCII only: GitHub keeps other spaces, e.g.,
 # no-break spaces, in the target)
 _SPACE = " \t\n\r\f"
-# Targets that aren't relative: with a scheme (e.g., `https:`, `mailto:`), or
-# within the page (`#fixes`)
-ABSOLUTE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:|#", re.ASCII)
+# Targets that aren't relative: with a scheme (e.g., `https:`, `mailto:`)
+ABSOLUTE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:", re.ASCII)
 RELATIVE_LINK = (
-    "relative links work in the docs, but not in the release body; link the"
-    " release's docs with their URL (https://.../en/vX.Y.Z/...)"
+    "relative links (also `#...`) work in the docs, but the release rejects"
+    " them; link the release's docs with their URL (https://.../en/vX.Y.Z/...)"
 )
+# What `publish-release` takes for relative links in a line, also other text
+# (e.g., `data-src="..."`, `?src=...`): its pattern `RELATIVE`, copied from
+# the pinned commit (the tests fail when the pin moves, to compare it)
+_NO_SCHEME = r"(?:<|(?!<))(?![a-z][a-z0-9+.-]*:)"
+SHARED_RELATIVE = re.compile(
+    rf"\]\([ \t]*{_NO_SCHEME}[^)\s<>]"
+    rf"|^ {{0,3}}\[[^\]]+\]:[ \t]*{_NO_SCHEME}[^\s<>]"
+    r"|\b(?:href|src)[ \t]*=[ \t]*[\"']?(?![a-z][a-z0-9+.-]*:)[^\s\"'>]",
+    re.ASCII | re.IGNORECASE,
+)
+# Marks of unfinished notes, as in `publish-release` (its pattern `TODO`)
+UNFINISHED = re.compile(r"\b(?:TODO|FIXME)\b")
 
 
 @dataclass(frozen=True)
@@ -428,8 +421,9 @@ def _relative_links(text: str) -> list[Finding]:
         text: Curated release notes, lines joined with line feeds.
 
     Returns:
-        A finding for each link target without a scheme that doesn't point
-        within the page (`ABSOLUTE`), also an empty one, on its line.
+        A finding for each link target without a scheme (`ABSOLUTE`), also
+        an empty one, on its line, and for each other line with a match of
+        `SHARED_RELATIVE`.
     """
     # Positions of the line feeds, to find the line of each target
     breaks = [index for index, character in enumerate(text) if character == "\n"]
@@ -444,6 +438,12 @@ def _relative_links(text: str) -> list[Finding]:
                     f"Relative link ('{stripped.rstrip(_SPACE)}'): {RELATIVE_LINK}",
                 )
             )
+    found = {finding.line for finding in findings}
+    findings += [
+        Finding(number, f"Looks like a relative link ('{match[0]}'): {RELATIVE_LINK}")
+        for number, line in enumerate(text.split("\n"), start=1)
+        if number not in found and (match := SHARED_RELATIVE.search(line))
+    ]
     return findings
 
 
@@ -460,8 +460,10 @@ def check(markdown: str) -> list[Finding]:
         empty), holding bullets only, each ending with its issue and pull
         request numbers, and none of the parts that the release workflow adds
         (`## Commits`, the `**Full Changelog**` line), no links to versions
-        that move (`UNVERSIONED`) and no relative links (`_link_targets`). An
-        HTML comment on a line of its own counts as a blank line.
+        that move (`UNVERSIONED`), no relative links (`_relative_links`) and
+        no marks of unfinished notes (`UNFINISHED`), also in code blocks and
+        comments, as the notes are published as written. An HTML comment on a
+        line of its own counts as a blank line.
     """
     lines = markdown.removeprefix("\ufeff").splitlines()
     findings = _Checker().run(lines)
@@ -470,253 +472,14 @@ def check(markdown: str) -> list[Finding]:
         for number, line in enumerate(lines, start=1)
         if UNVERSIONED.search(line)
     ]
+    findings += [
+        Finding(number, "Unfinished notes (TODO, FIXME): finish them first")
+        for number, line in enumerate(lines, start=1)
+        if UNFINISHED.search(line)
+    ]
     # Joined with line feeds, so that line numbers match those of `lines`
     findings += _relative_links("\n".join(lines))
     return sorted(findings, key=lambda finding: finding.line)
-
-
-def body(curated: str, generated: str) -> tuple[str, list[str]]:
-    """Return the body of a release: curated notes, then generated ones.
-
-    Args:
-        curated: Curated release notes (parts 1 and 2 of the format); they
-            are not checked here (see `check`).
-        generated: GitHub's generated notes (the `body` of the
-            `generate-notes` response).
-
-    Returns:
-        The body: the curated notes, then `## Commits` with the generated
-        notes without their `## What's Changed` header (left out if they list
-        no changes), whose last line is the `**Full Changelog**` line; and
-        warnings about unexpected generated notes, which are then kept as
-        they are (so that an unexpected format doesn't fail the release
-        workflow after the image was published).
-    """
-    # Split at line breaks only (`splitlines` also splits at, e.g., U+2028,
-    # which could make a title of a pull request a heading)
-    text = generated.strip().replace("\r\n", "\n").replace("\r", "\n")
-    lines = [line.rstrip() for line in text.split("\n")]
-    warnings = []
-    # Also after a comment (e.g., with a configuration in `.github/release.yml`)
-    if WHATS_CHANGED in lines:
-        lines.remove(WHATS_CHANGED)
-    if not lines or not lines[-1].startswith(f"{FULL_CHANGELOG}: "):
-        warnings.append(f"Generated notes don't end with a '{FULL_CHANGELOG}: ' line")
-        changes, last = "\n".join(lines).strip(), []
-    else:
-        changes, last = "\n".join(lines[:-1]).strip(), [lines[-1]]
-    parts = [curated.strip()]
-    if changes:
-        parts.append(f"## {COMMITS}\n\n{changes}")
-    return "\n\n".join(parts + last) + "\n", warnings
-
-
-@dataclass(frozen=True)
-class PullRequest:
-    """A merged pull request, as GitHub's generated notes list it.
-
-    Attributes:
-        number: Number of the pull request.
-        title: Title of the pull request.
-        author: Login of its author (`ghost` for deleted accounts).
-        url: URL of the pull request on GitHub.
-        merged_at: When it was merged (ISO 8601, UTC, as GitHub sends it).
-        merge_commit: SHA of its merge (or squash or rebase) commit.
-    """
-
-    number: int
-    title: str
-    author: str
-    url: str
-    merged_at: str
-    merge_commit: str
-
-
-def _string(pull: dict[str, object], name: str) -> str:
-    """Return a string field of a pull request of the API.
-
-    Args:
-        pull: Pull request, as the API returns it.
-        name: Name of the field.
-
-    Returns:
-        The value of the field.
-
-    Raises:
-        ValueError: If the field is missing, empty or not a string.
-    """
-    value = pull.get(name)
-    if not isinstance(value, str) or not value:
-        raise ValueError(f"Pull request without a valid '{name}': {pull!r:.200}")
-    return value
-
-
-def merged_pull_requests(pages: object) -> list[PullRequest]:
-    """Return the merged pull requests of the API's pages of pull requests.
-
-    Args:
-        pages: Pages of the API's list of closed pull requests (`gh api
-            --paginate --slurp "repos/<owner>/<repo>/pulls?state=closed"`), a
-            list of lists.
-
-    Returns:
-        The pull requests that were merged (`merged_at` set) and have a
-        merge commit (`merge_commit_sha` set), in the order of the pages,
-        each once (pages fetched while pull requests are closed may repeat
-        one).
-
-    Raises:
-        ValueError: If the pages are not lists of pull requests with the
-            fields that the notes need.
-    """
-    if not isinstance(pages, list) or not all(isinstance(page, list) for page in pages):
-        raise ValueError("Pull requests are not a list of pages (lists)")
-    merged: dict[int, PullRequest] = {}
-    for pull in (pull for page in pages for pull in page):
-        if not isinstance(pull, dict):
-            raise ValueError(f"Pull request is not an object: {pull!r:.200}")
-        # Pull requests without a merge commit (not merged, or with no
-        # commit left, e.g., after a force-push) can't be in the history
-        if pull.get("merged_at") is None or pull.get("merge_commit_sha") is None:
-            continue
-        user = pull.get("user")
-        login = user.get("login") if isinstance(user, dict) else None
-        number = pull.get("number")
-        # `bool` is an `int`, but no number of a pull request
-        if not isinstance(number, int) or isinstance(number, bool):
-            raise ValueError(f"Pull request without a valid 'number': {pull!r:.200}")
-        merged.setdefault(
-            number,
-            PullRequest(
-                number=number,
-                # On one line, also with line breaks or other whitespace
-                title=" ".join(_string(pull, "title").split()),
-                # Deleted accounts are shown as `ghost`
-                author=login if isinstance(login, str) and login else "ghost",
-                url=_string(pull, "html_url"),
-                merged_at=_string(pull, "merged_at"),
-                merge_commit=_string(pull, "merge_commit_sha"),
-            ),
-        )
-    return list(merged.values())
-
-
-def first_release_notes(
-    tag: str, repository: str, pulls: Sequence[PullRequest], commits: Iterable[str]
-) -> str:
-    """Return generated notes of a first release, in GitHub's format.
-
-    GitHub's `generate-notes` API, without a previous tag, starts at the
-    latest older tag of its own choice, whether it has a release or not. The
-    notes of a first release list all changes instead: the merged pull
-    requests in the history of the release commit, in the order they were
-    merged, then the "New Contributors" (authors whose first merged pull
-    request is among them), then the `**Full Changelog**` line, as GitHub
-    generates them without an older tag.
-
-    Args:
-        tag: Tag of the release, e.g., `v1.2.3`.
-        repository: Repository on GitHub (`<owner>/<repo>`).
-        pulls: Merged pull requests of the repository (all of them, so that
-            first contributions are found).
-        commits: SHAs of the commits in the history of the release commit
-            (e.g., `git rev-list HEAD` at the release commit).
-
-    Returns:
-        The notes, as the `body` of a `generate-notes` response.
-    """
-    history = set(commits)
-    ordered = sorted(pulls, key=lambda pull: (pull.merged_at, pull.number))
-    first: dict[str, int] = {}
-    for pull in ordered:
-        first.setdefault(pull.author, pull.number)
-    released = [pull for pull in ordered if pull.merge_commit in history]
-    lines = []
-    if released:
-        lines.append(WHATS_CHANGED)
-        lines += [
-            f"* {pull.title} by @{pull.author} in {pull.url}" for pull in released
-        ]
-        new = [pull for pull in released if first[pull.author] == pull.number]
-        if new:
-            lines += ["", "## New Contributors"]
-            lines += [
-                f"* @{pull.author} made their first contribution in {pull.url}"
-                for pull in new
-            ]
-        lines.append("")
-    lines.append(f"{FULL_CHANGELOG}: https://github.com/{repository}/commits/{tag}")
-    return "\n".join(lines) + "\n"
-
-
-def missing_notes(version: str, releases: Path) -> Path | None:
-    """Get the curated notes that a release lacks, if they are required.
-
-    Curated notes are required once notes of any other release exist (in
-    practice, for every release after the first one that had them); a
-    repository without any notes publishes GitHub's generated notes alone.
-    Only files named like notes count (`NOTES_NAME`), not, e.g., a README.
-
-    Args:
-        version: Version of the release, e.g., `1.2.3` or `1.2.3rc1`.
-        releases: Directory with the curated notes, one `<version>.md` each.
-
-    Returns:
-        The path of the missing notes, or `None` if they exist or no other
-        release has notes.
-    """
-    notes = releases / f"{version}.md"
-    if notes.is_file():
-        return None
-    others = [
-        path
-        for path in releases.glob("*.md")
-        if path.name != notes.name and NOTES_NAME.fullmatch(path.name)
-    ]
-    return notes if others else None
-
-
-def _require(args: argparse.Namespace) -> int:
-    """Fail if a release lacks required curated notes (command `require`).
-
-    Args:
-        args: Parsed arguments of the command.
-
-    Returns:
-        The exit status: 0 if the notes exist or aren't required, 1 if they
-        are missing.
-    """
-    notes = missing_notes(args.version, args.releases)
-    if notes is None:
-        return 0
-    print(
-        f"::error::{notes} is missing: curated release notes are required for"
-        " every release after the first one that had them",
-        file=sys.stderr,
-    )
-    return 1
-
-
-def _first(args: argparse.Namespace) -> int:
-    """Print the generated notes of a first release (command `first`).
-
-    Args:
-        args: Parsed arguments of the command.
-
-    Returns:
-        The exit status: 0 on success, 1 if a file can't be read or the pull
-        requests are invalid.
-    """
-    try:
-        pages = json.loads(args.pulls.read_text(encoding="utf-8"))
-        commits = args.commits.read_text(encoding="utf-8").split()
-        pulls = merged_pull_requests(pages)
-    except (OSError, ValueError) as error:
-        # `json.JSONDecodeError` and `UnicodeDecodeError` are `ValueError`s
-        print(f"::error::Can't list the pull requests: {error}", file=sys.stderr)
-        return 1
-    sys.stdout.write(first_release_notes(args.tag, args.repository, pulls, commits))
-    return 0
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -727,56 +490,17 @@ def main(argv: Sequence[str] | None = None) -> int:
             process if `None`.
 
     Returns:
-        The exit status: 0 on success, 1 if the curated notes have findings or
-        are missing (`require`), a file can't be read or the pull requests are
-        invalid.
+        The exit status: 0 on success, 1 if the curated notes have findings
+        or can't be read.
     """
-    parser = argparse.ArgumentParser(
-        description="Check curated release notes and build the release body"
-        " (or the generated notes of a first release)."
-    )
+    parser = argparse.ArgumentParser(description="Check curated release notes.")
     commands = parser.add_subparsers(dest="command", required=True)
     check_parser = commands.add_parser("check", help="check curated notes")
     check_parser.add_argument("notes", type=Path, help="curated notes")
-    body_parser = commands.add_parser("body", help="print the release body")
-    body_parser.add_argument("notes", type=Path, help="curated notes")
-    body_parser.add_argument(
-        "generated", type=Path, help="generated notes (`body` of generate-notes)"
-    )
-    first_parser = commands.add_parser(
-        "first", help="print generated notes of a first release"
-    )
-    first_parser.add_argument("tag", help="release tag, e.g., v1.2.3")
-    first_parser.add_argument(
-        "--repository", required=True, help="repository on GitHub (owner/repo)"
-    )
-    first_parser.add_argument(
-        "--pulls", type=Path, required=True, help="pages of closed pull requests"
-    )
-    first_parser.add_argument(
-        "--commits", type=Path, required=True, help="commits of the release"
-    )
-    require_parser = commands.add_parser(
-        "require", help="fail if required curated notes are missing"
-    )
-    require_parser.add_argument("version", help="release version, e.g., 1.2.3")
-    require_parser.add_argument(
-        "--releases",
-        type=Path,
-        default=Path("docs/releases"),
-        help="directory with the curated notes (default: docs/releases)",
-    )
     args = parser.parse_args(argv)
-    if args.command == "first":
-        return _first(args)
-    if args.command == "require":
-        return _require(args)
     notes: Path = args.notes
     try:
         curated = notes.read_text(encoding="utf-8")
-        generated = (
-            args.generated.read_text(encoding="utf-8") if args.command == "body" else ""
-        )
     except (OSError, UnicodeDecodeError) as error:
         print(f"::error::Can't read the notes: {error}", file=sys.stderr)
         return 1
@@ -786,14 +510,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"::error file={notes},line={finding.line}::{finding.message}",
             file=sys.stderr,
         )
-    if findings:
-        return 1
-    if args.command == "body":
-        text, warnings = body(curated, generated)
-        for warning in warnings:
-            print(f"::warning::{warning}; kept as they are", file=sys.stderr)
-        sys.stdout.write(text)
-    return 0
+    return 1 if findings else 0
 
 
 if __name__ == "__main__":
