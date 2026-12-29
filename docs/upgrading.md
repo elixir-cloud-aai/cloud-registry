@@ -77,25 +77,33 @@ Request` (code `unknown-user`), and revoking one `404 Not Found`. Some proxies c
 such paths by default, for example, Envoy Gateway: see [Encoded
 slashes](deployment.md#encoded-slashes) for its settings. If you can't configure a
 proxy accordingly, give the issuer a short `namespace` without slashes (for example,
-`login`) before you upgrade and migrate, as it must not change later. This doesn't
-concern you if you keep the subjects bare, unless they contain slashes themselves.
+`login`). Set it in the same rollout as the new version, not before (1.0.0rc2 applies it,
+too, so users would lose their roles until the migration), and run the migration with it;
+it must not change later. This doesn't concern you if you keep the subjects bare, unless they contain slashes themselves.
 
 ### Startup warning of bare users
 
-If the app logs the warning "Stored policy rules name users without the namespace of a
-trusted issuer", bare users are stored while the issuer namespaces its subjects:
-these users have lost their roles. The warning is FOCA's and suggests its command
-`foca namespace-subjects`. **Don't use that command:** it only rewrites the roles, not
-the other stored users listed above. Instead:
+FOCA logs the warning "Stored policy rules name users without the namespace of a trusted
+issuer" on startup and suggests its command `foca namespace-subjects`. **Don't use that
+command:** it only rewrites the roles, not the other stored users listed above. What to
+do depends on whose users these are, so look at the stored rules first (for example,
+with the [permissions API](operations.md#permissions-api)):
 
-- to keep the subjects bare, set `namespace: ""` for the issuer and restart the app
-  (what users stored since the upgrade, for example, new services, is namespaced, and
-  then no longer matches them: grant these roles again as an admin);
-- to namespace them, run the app's migration (`python -m
-  cloud_registry.namespace_subjects`, see above).
+- **Bare users** (for example, `user:abc123`), right after the upgrade of a deployment
+  that trusted a single issuer without a `namespace`: these users have lost their roles.
+  Either set `namespace: ""` for the issuer and restart the app (what users stored since
+  the upgrade, for example, new services, is namespaced and then no longer matches them:
+  grant these roles again as an admin), or run the app's migration (`python -m
+  cloud_registry.namespace_subjects`, see above). If you ran FOCA's command already, run
+  the app's migration, too, or restore a backup of the database before you keep the
+  subjects bare.
+- **Users with the namespace of another issuer** (for example,
+  `user:https://login.other.org/|abc123`), which the app no longer trusts, or whose
+  `namespace` changed: do neither. `namespace: ""` would take the roles of the users of the
+  trusted issuer, and the migration would add its namespace to the users of the other one.
+  Trust the other issuer again with its former namespace, or delete the rules.
 
-If you ran FOCA's command already, run the app's migration, too, or restore a
-backup of the database before you keep the subjects bare.
+If the rules name both, don't run the migration until the second kind is resolved.
 
 ### Going back
 
@@ -155,6 +163,13 @@ After a `413 Content Too Large`, the connection is often closed, although the re
 doesn't announce it, so the next request of a client that reuses the connection can fail:
 send it again on a new connection (see
 [foca#897](https://github.com/elixir-cloud-aai/foca/issues/897)).
+
+### Front end
+
+The latest release of
+[cloud-registry-ui](https://github.com/elixir-cloud-aai/cloud-registry-ui) at the time of
+this release, 1.0.0-rc2, hasn't been tested with this version, and doesn't show [failed
+operations](#failed-operations).
 
 ### Sync now
 

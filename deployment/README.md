@@ -411,7 +411,10 @@ must not merge adjacent slashes, as [every proxy](#encoded-slashes) in front of
 the app. Envoy Gateway does neither by default: it [decodes encoded slashes and
 redirects, and merges
 slashes](https://gateway.envoyproxy.io/docs/api/extension_types/#pathsettings).
-Change both with a `ClientTrafficPolicy` in the namespace of the Gateway:
+Change both with a `ClientTrafficPolicy` in the namespace of the Gateway. **If one
+already targets the Gateway or its listener, add `path` to that one instead:** these
+policies aren't merged, so a new one for a listener replaces that of the Gateway there,
+with all its settings (for example, for TLS or client addresses).
 
 ```yaml
 apiVersion: gateway.envoyproxy.io/v1alpha1
@@ -433,7 +436,12 @@ spec:
 It applies to all routes of the listener (`sectionName`; without it, of the whole
 Gateway), so on a shared Gateway, check that no other app relies on normalized
 paths, for example, for rules that restrict access by path, or give the registry a
-listener of its own.
+listener of its own. Check that the policy is in effect (its condition
+`Accepted` is `True`, and it isn't `Overridden`):
+
+```bash
+kubectl describe clienttrafficpolicy keep-paths -n gateway-system
+```
 
 ### OpenShift Route
 
@@ -1046,8 +1054,9 @@ for all changes):
       [Server](#server)). With less, Kubernetes may stop the migration or the app.
     - **Proxies:** the identifiers contain slashes unless you give the issuer a
       `namespace` without them, so check that your proxies [keep
-      them](#encoded-slashes), or choose such a namespace now: it must not change
-      later.
+      them](#encoded-slashes), or choose such a namespace now, and set it in the same
+      `helm upgrade` as the new version, not before (1.0.0rc2 applies it, too, so
+      users would lose their roles until the migration). It must not change later.
 
   Then run it (first with `--dry-run`, which only
   counts them; `deploy/cloud-registry` is the app Deployment of the release
@@ -1060,8 +1069,9 @@ for all changes):
   ```
 
   `helm rollback` restores the earlier values, too: after the migration,
-  use `helm upgrade` with the earlier chart version instead, and give the issuer
-  `namespace: https://login.example.org/oidc/`. Without it, earlier versions keep
+  use `helm upgrade` with the earlier chart version instead, and give the issuer the
+  namespace that you migrated to (here,
+  `namespace: https://login.example.org/oidc/`). Without it, earlier versions keep
   the subjects bare, so that all users would lose their roles.
 
 Values files whose `config.security.access_control.policies` name bare users
@@ -1071,9 +1081,10 @@ no trusted issuer has, for example, bare users while the issuer namespaces its
 subjects (`400 Bad Request`).
 
 If the app logs on startup that "Stored policy rules name users without the
-namespace of a trusted issuer", you have done neither yet. Don't run
-`foca namespace-subjects`, which this warning of FOCA suggests: it only rewrites the
-roles. Set `namespace: ""`, or run the migration above.
+namespace of a trusted issuer", don't run `foca namespace-subjects`, which this warning
+of FOCA suggests: it only rewrites the roles. See [Startup warning of bare
+users](https://cloud-registry.readthedocs.io/en/latest/upgrading/#startup-warning-of-bare-users)
+for what to do instead, which depends on the users that the rules name.
 
 Also check:
 
