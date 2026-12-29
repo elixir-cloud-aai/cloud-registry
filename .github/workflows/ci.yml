@@ -333,10 +333,6 @@ jobs:
           sed "s/^::error::/::${level}::/" pins.txt
           notes="docs/releases/${version}.md"
           if [[ -f "${notes}" ]]; then
-              if grep -nE "TODO|FIXME" "${notes}"; then
-                  echo "::${level}::${notes} contains TODO or FIXME: finish the release notes before tagging v${version}"
-                  status=1
-              fi
               python scripts/release_notes.py check "${notes}" 2> notes.txt || status=1
               sed "s/^::error /::${level} /" notes.txt
           else

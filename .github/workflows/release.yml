@@ -123,22 +123,13 @@ jobs:
         run: python scripts/release_version.py outputs "${TAG}" >> "${GITHUB_OUTPUT}"
       # Curated release notes are published as written, so they must exist, be
       # finished (no `TODO` or `FIXME`) and be in the agreed format, without
-      # links to versions that move (`scripts/release_notes.py`; the shared
-      # action below doesn't check those links)
+      # links to versions that move, which the shared action below doesn't
+      # check. The CI job "Release readiness" runs the same script before the
+      # tag exists
       - name: Check release notes
         env:
           VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          notes="docs/releases/${VERSION}.md"
-          if [[ ! -f "${notes}" ]]; then
-              echo "::error::${notes} is missing: add the curated release notes, then tag a new release"
-              exit 1
-          fi
-          if grep -nE "TODO|FIXME" "${notes}"; then
-              echo "::error::${notes} contains TODO or FIXME: finish the release notes, then tag a new release"
-              exit 1
-          fi
-          python scripts/release_notes.py check "${notes}"
+        run: python scripts/release_notes.py check "docs/releases/${VERSION}.md"
       # The notes in the organization's format and that the tag has no
       # published release yet (re-running all jobs of a published release
       # fails here), with the inputs of `publish`, before anything is built

@@ -16,14 +16,17 @@ The release body never changes, so curated notes must not link to versions
 that move (`UNVERSIONED`, e.g., the latest docs or branch `dev`), but to the
 release's (e.g., `/en/vX.Y.Z/`, `blob/vX.Y.Z/`). Relative links (e.g.,
 `../upgrading.md`), which work in the docs built from `docs/releases/`, don't
-work in the release body, so curated notes link with full URLs (or within
-the page, `#...`).
+work in the release body, and `publish-release` (below) rejects links within
+the page (`#...`), too, so curated notes link with full URLs.
 
 The curated notes (`docs/releases/<version>.md`) hold parts 1 and 2; the
 release workflow (`.github/workflows/release.yml`) adds parts 3 and 4 with
 the shared action `publish-release` of `elixir-cloud-aai/.github`, which
-checks the format, too, but not links to versions that move, and only once
-the tag exists. The CI job "Release readiness" runs this script before.
+checks the notes, too, but only once the tag exists, which can't be moved.
+This script, which the CI job "Release readiness" runs before, therefore
+rejects all that the action rejects (`SHARED_RELATIVE` and `UNFINISHED` are
+its patterns), and also links to versions that move and relative links that
+the action doesn't find.
 
 Commands:
     `check <notes>`: check the structure of curated notes.
@@ -125,13 +128,24 @@ SRCSET_URL = re.compile(r"(?:^|,)\s*([^\s,]+)", re.ASCII)
 # Whitespace around link targets (ASCII only: GitHub keeps other spaces, e.g.,
 # no-break spaces, in the target)
 _SPACE = " \t\n\r\f"
-# Targets that aren't relative: with a scheme (e.g., `https:`, `mailto:`), or
-# within the page (`#fixes`)
-ABSOLUTE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:|#", re.ASCII)
+# Targets that aren't relative: with a scheme (e.g., `https:`, `mailto:`)
+ABSOLUTE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:", re.ASCII)
 RELATIVE_LINK = (
-    "relative links work in the docs, but not in the release body; link the"
-    " release's docs with their URL (https://.../en/vX.Y.Z/...)"
+    "relative links (also `#...`) work in the docs, but the release rejects"
+    " them; link the release's docs with their URL (https://.../en/vX.Y.Z/...)"
 )
+# What `publish-release` takes for relative links in a line, also other text
+# (e.g., `data-src="..."`, `?src=...`): its pattern `RELATIVE`, copied; compare
+# it when its pin in the release workflow is bumped
+_NO_SCHEME = r"(?:<|(?!<))(?![a-z][a-z0-9+.-]*:)"
+SHARED_RELATIVE = re.compile(
+    rf"\]\([ \t]*{_NO_SCHEME}[^)\s<>]"
+    rf"|^ {{0,3}}\[[^\]]+\]:[ \t]*{_NO_SCHEME}[^\s<>]"
+    r"|\b(?:href|src)[ \t]*=[ \t]*[\"']?(?![a-z][a-z0-9+.-]*:)[^\s\"'>]",
+    re.ASCII | re.IGNORECASE,
+)
+# Marks of unfinished notes, as in `publish-release` (its pattern `TODO`)
+UNFINISHED = re.compile(r"\b(?:TODO|FIXME)\b")
 
 
 @dataclass(frozen=True)
@@ -407,8 +421,9 @@ def _relative_links(text: str) -> list[Finding]:
         text: Curated release notes, lines joined with line feeds.
 
     Returns:
-        A finding for each link target without a scheme that doesn't point
-        within the page (`ABSOLUTE`), also an empty one, on its line.
+        A finding for each link target without a scheme (`ABSOLUTE`), also
+        an empty one, on its line, and for each other line with a match of
+        `SHARED_RELATIVE`.
     """
     # Positions of the line feeds, to find the line of each target
     breaks = [index for index, character in enumerate(text) if character == "\n"]
@@ -423,6 +438,12 @@ def _relative_links(text: str) -> list[Finding]:
                     f"Relative link ('{stripped.rstrip(_SPACE)}'): {RELATIVE_LINK}",
                 )
             )
+    found = {finding.line for finding in findings}
+    findings += [
+        Finding(number, f"Looks like a relative link ('{match[0]}'): {RELATIVE_LINK}")
+        for number, line in enumerate(text.split("\n"), start=1)
+        if number not in found and (match := SHARED_RELATIVE.search(line))
+    ]
     return findings
 
 
@@ -439,8 +460,10 @@ def check(markdown: str) -> list[Finding]:
         empty), holding bullets only, each ending with its issue and pull
         request numbers, and none of the parts that the release workflow adds
         (`## Commits`, the `**Full Changelog**` line), no links to versions
-        that move (`UNVERSIONED`) and no relative links (`_link_targets`). An
-        HTML comment on a line of its own counts as a blank line.
+        that move (`UNVERSIONED`), no relative links (`_relative_links`) and
+        no marks of unfinished notes (`UNFINISHED`), also in code blocks and
+        comments, as the notes are published as written. An HTML comment on a
+        line of its own counts as a blank line.
     """
     lines = markdown.removeprefix("\ufeff").splitlines()
     findings = _Checker().run(lines)
@@ -448,6 +471,11 @@ def check(markdown: str) -> list[Finding]:
         Finding(number, MOVING_LINK)
         for number, line in enumerate(lines, start=1)
         if UNVERSIONED.search(line)
+    ]
+    findings += [
+        Finding(number, "Unfinished notes (TODO, FIXME): finish them first")
+        for number, line in enumerate(lines, start=1)
+        if UNFINISHED.search(line)
     ]
     # Joined with line feeds, so that line numbers match those of `lines`
     findings += _relative_links("\n".join(lines))

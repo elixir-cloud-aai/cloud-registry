@@ -450,9 +450,9 @@ def test_release_checked_before_build() -> None:
     ("notes", "message"),
     [
         pytest.param("Intro.\n\n## Fixes\n\n- Fix (#1)\n", None, id="good"),
-        pytest.param(None, "is missing", id="missing"),
-        pytest.param("Intro.\n\nTODO: more\n", "contains TODO", id="todo"),
-        pytest.param("Intro.\n\nFIXME: more\n", "contains TODO or FIXME", id="fixme"),
+        pytest.param(None, "Can't read the notes", id="missing"),
+        pytest.param("Intro.\n\nTODO: more\n", "Unfinished notes", id="todo"),
+        pytest.param("Intro.\n\nFIXME: more\n", "Unfinished notes", id="fixme"),
         pytest.param("## Fixes\n\n- Fix (#1)\n", "No intro", id="format"),
         pytest.param(
             "See https://cloud-registry.readthedocs.io/en/latest/.\n",
@@ -496,7 +496,7 @@ def test_release_notes_check_runs(
     [
         pytest.param("Intro.\n\n## Fixes\n\n- Fix (#1)\n", None, id="good"),
         pytest.param(None, "is missing", id="missing"),
-        pytest.param("Intro.\n\nFIXME: more\n", "contains TODO or FIXME", id="fixme"),
+        pytest.param("Intro.\n\nFIXME: more\n", "Unfinished notes", id="fixme"),
         pytest.param("## Fixes\n\n- Fix (#1)\n", "No intro", id="format"),
     ],
 )

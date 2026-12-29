@@ -222,7 +222,6 @@ git switch --detach <sha>
 python scripts/release_version.py outputs vX.Y.Z
 python scripts/citation.py check X.Y.Z
 python scripts/check_release_pins.py
-! grep -nE "TODO|FIXME" docs/releases/X.Y.Z.md
 python scripts/release_notes.py check docs/releases/X.Y.Z.md
 readme="$(mktemp -d)/README.md" && cp deployment/README.md "${readme}"
 python scripts/chart_readme.py "${readme}" vX.Y.Z  # links of the chart
@@ -270,8 +269,8 @@ After a second approval in the `release` environment (once the scan passed),
 the job "Release image" checks that the chart it downloads is the one it
 packaged (a single file with the name and SHA-256 recorded when packaging)
 and that the image tag `X.Y.Z` doesn't exist yet or points to the same digest
-(e.g., when failed jobs are re-run). It then attests the build provenance of
-the scanned digest and signs it (see
+(for example, when failed jobs are re-run). It then attests the build
+provenance of the scanned digest and signs it (see
 [Verifying images and charts](operations.md#verifying-images-and-charts)),
 attests and signs the chart, and tags exactly that image `X.Y.Z` (and
 `latest`, if it is the highest stable release on `main`).
@@ -287,8 +286,8 @@ repository settings below): once published, their assets can't be added,
 replaced or deleted. The action therefore creates the release as a draft,
 uploads the assets and publishes it last.
 
-If a job fails for a passing reason (e.g., a registry that doesn't answer),
-re-run the failed jobs: they reuse the image digest and the chart. If
+If a job fails for a passing reason (for example, a registry that doesn't
+answer), re-run the failed jobs: they reuse the image digest and the chart. If
 "Publish release" reports a draft that an earlier attempt left, delete the
 draft first; if the release exists already, the job passes only if it has the
 same notes, flags and assets. Re-running all jobs builds a new image, so it
@@ -338,9 +337,9 @@ repository), and neither in the `release` environment: a job's condition is
 evaluated before the job enters its environment, so a variable there doesn't
 switch the job on (and one of the same name there would override the
 organization or repository value within the job). Once both are set, the job
-waits for an approval in the `release` environment, like pushing and
-publishing, and fails if the token is missing or a setting is invalid: the
-identifier and the token may only hold letters, digits, `.`, `~` and `-` (as
+waits for an approval in the `release` environment, like the jobs that push
+and release the image, and fails if the token is missing or a setting is
+invalid: the identifier and the token may only hold letters, digits, `.`, `~` and `-` (as
 Pubgrade issues them).
 
 If only this job fails or is rejected, the release is published all the
@@ -420,7 +419,8 @@ its tag); the release workflow (the shared action `publish-release`) adds
 parts 3 and 4 from GitHub's
 [generate-notes](https://docs.github.com/en/rest/releases/releases#generate-release-notes-content-for-a-release)
 API, for the changes since the highest lower version with a published release
-(for `X.Y.Z`, not its own pre-releases). Generated notes in an unexpected
+(for `X.Y.Z`, not its own pre-releases), or, if there is none, since the
+highest lower version tag. Generated notes in an unexpected
 format (without the `**Full Changelog**` line) are kept as they are, with a
 warning, as the image is published by then. Curated notes are required for
 every release, pre-releases included: the release workflow and the CI job
@@ -438,13 +438,15 @@ don't change) or have relative links (see below)
 Relative links, e.g., `../upgrading.md#from-100rc1`, work in the docs built
 from `docs/releases/`, but not in the release body: link the release's docs
 with their full URL, e.g.,
-`https://cloud-registry.readthedocs.io/en/vX.Y.Z/upgrading/#from-100rc1`,
-or within the page with `#...`. The check reports every link target without
-a scheme (such as `https:` or `mailto:`) of inline links, images, reference
-definitions and the HTML attributes `href`, `src` and `srcset` (each of its
-URLs), anywhere in the notes, code blocks included (and lines of paragraphs that
-start like a definition, `[label]: ...`). Detailed
-upgrade steps belong on the [Upgrading](upgrading.md) page, linked from the
+`https://cloud-registry.readthedocs.io/en/vX.Y.Z/upgrading/#from-100rc1`.
+Links within the page (`#...`) are rejected, too. The check reports every
+link target without a scheme (such as `https:` or `mailto:`) of inline links,
+images, reference definitions and the HTML attributes `href`, `src` and
+`srcset` (each of its URLs), anywhere in the notes, code blocks included. It
+also reports text that only looks like one, as the shared action would, but
+only once the tag exists: lines that start like a definition
+(`[label]: ...`, also footnotes), and `src=` or `href=` in URLs or code.
+Detailed upgrade steps belong on the [Upgrading](upgrading.md) page, linked from the
 intro.
 
 Maintainers: the workflows rely on these repository settings: environment
@@ -462,10 +464,24 @@ organization is the repository variable `DOCKERHUB_ORG` (by default
 `elixircloud`; forks set it to the organization they publish to), so that
 the scan jobs, which have no secrets, know the image name too, and the
 released chart's default image (`cloudRegistry.image`) is the published
-one (the chart's README still names upstream's default). To test the release
-workflow in a fork, set `DOCKERHUB_ORG` there before you push a test tag: in
-forks, the workflow stops at its first step if the variable isn't set or is
-`elixircloud`, so that nothing is pushed to upstream's organization.
+one (the chart's README still names upstream's default).
+
+To test the release workflow in a fork, set these up there before you push a
+test tag:
+
+- the repository variable `DOCKERHUB_ORG`, with a Docker Hub organization or
+  user of your own: the workflow stops at its first step if the variable isn't
+  set or is `elixircloud`, so that nothing is pushed to upstream's
+  organization;
+- the environments `dev-images` and `release`, both with the Docker Hub
+  secrets of that organization or user (see above);
+- GitHub Actions, switched on: the CI workflow must pass for a push of the
+  release commit to `dev` of the fork (it pushes an image, too).
+
+Then release a version as described above, from `dev` and `main` of the fork:
+the same checks apply (the version in `CITATION.cff`, curated notes, and a
+signed, annotated tag).
+
 On Read the Docs, the default branch is set to `dev` explicitly, so that
 `latest` shows `dev` whatever the repository's default branch is, and an
 automation rule activates the versions of tags (`v*`), so that the docs

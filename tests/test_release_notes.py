@@ -359,24 +359,63 @@ def test_check_relative_links(markdown: str, line: int) -> None:
         "Intro, [docs](https://cloud-registry.readthedocs.io/en/v1.0.0/).\n",
         "Intro, [docs](HTTPS://example.org/) and [mail](mailto:a@example.org).\n",
         "Intro, [docs](<https://example.org/a b>).\n",
-        "Intro, [below](#fixes), <https://example.org/>.\n",
+        "Intro, <https://example.org/>.\n",
         "Intro, [docs][d].\n\n[d]: https://example.org/\n",
         "Intro, [d]: not a definition, and [b] (c).\n",
-        "Intro, with a footnote[^1].\n\n[^1]: The footnote.\n",
-        'Intro, <a href="https://example.org/">docs</a>, <a href="#x">x</a>.\n',
+        'Intro, <a href="https://example.org/">docs</a>.\n',
         # Other attributes
-        '<img data-src="logo.png" src="https://example.org/logo.png"> Intro.\n',
-        # Query parameters of autolinks and URLs
-        "Intro, <https://example.org/search?src=mail>.\n",
-        "Intro, if a<b, see [x](https://example.org/?href=c).\n",
+        '<img alt="logo.png" src="https://example.org/logo.png"> Intro.\n',
+        # Other query parameters
+        "Intro, if a<b, see [x](https://example.org/?q=c).\n",
         # Targets on the next line of block quotes
         "> [!IMPORTANT]\n> See [the docs](\n> https://example.org/x).\n",
         "Intro, [a][a].\n\n> [a]:\n> https://example.org/x\n",
     ],
 )
 def test_check_absolute_links(markdown: str) -> None:
-    """Links with a scheme, and links within the page, are accepted."""
+    """Links with a scheme are accepted."""
     assert release_notes.check(markdown) == []
+
+
+@pytest.mark.parametrize(
+    ("markdown", "line"),
+    [
+        # Within the page
+        ("Intro, [below](#fixes).\n", 1),
+        ("Intro, [below][b].\n\n[b]: #fixes\n", 3),
+        ('Intro, <a href="#fixes">below</a>.\n', 1),
+        # Text that only looks like a definition or attribute with one
+        ("Intro, with a footnote[^1].\n\n[^1]: The footnote.\n", 3),
+        ('Intro, <img data-src="logo.png">.\n', 1),
+        ("Intro, <https://example.org/search?src=mail>.\n", 1),
+        ("Intro, run `make src=dist`.\n", 1),
+    ],
+)
+def test_check_links_rejected_by_release(markdown: str, line: int) -> None:
+    """Links that `publish-release` rejects are found before the tag exists."""
+    (finding,) = release_notes.check(markdown)
+    assert finding.line == line
+    assert finding.message.endswith(release_notes.RELATIVE_LINK)
+
+
+@pytest.mark.parametrize(
+    ("markdown", "line"),
+    [
+        ("Intro.\n\nTODO: more\n", 3),
+        ("Intro (FIXME).\n", 1),
+        # As the notes are published as written
+        ("Intro.\n\n<!-- TODO: more -->\n", 3),
+        ("Intro.\n\n```\nTODO\n```\n", 4),
+    ],
+)
+def test_check_unfinished(markdown: str, line: int) -> None:
+    """Notes with marks of unfinished work are rejected."""
+    assert _messages(markdown) == [(line, "Unfinished notes (TODO,")]
+
+
+def test_check_finished() -> None:
+    """Words that contain a mark are none."""
+    assert release_notes.check("Intro to TODOs and autotodo.\n") == []
 
 
 def test_check_relative_and_moving_links() -> None:
