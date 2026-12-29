@@ -226,10 +226,14 @@ cloudRegistry:
     capabilities:
       drop: ["ALL"]
     readOnlyRootFilesystem: true
+  # The memory limit fits one Gunicorn worker (with the main process, about
+  # 95Mi) and the migration of stored users that some upgrades need, which
+  # loads the app a second time in the container (about 165Mi together; see
+  # deployment/README.md, Server)
   resources:
     limits:
       cpu: 100m
-      memory: 128Mi
+      memory: 256Mi
     requests:
       cpu: 100m
       memory: 128Mi
@@ -242,7 +246,8 @@ cloudRegistry:
   preStopSleepSeconds: 5
   # Gunicorn, the image's WSGI server (passed via `GUNICORN_CMD_ARGS`; see
   # deployment/README.md, Server). Each worker loads the whole app (about
-  # 55Mi), so raise the memory in `resources` before raising `workers`
+  # 55Mi, on top of about 45Mi of the main process), so raise the memory in
+  # `resources` before raising `workers`
   gunicorn:
     # Worker processes, and threads per worker (requests served at once)
     workers: 1

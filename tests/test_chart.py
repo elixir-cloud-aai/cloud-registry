@@ -979,6 +979,17 @@ def test_gunicorn_defaults() -> None:
         assert getattr(cfg, name) == getattr(image, name), name
 
 
+def test_app_memory_fits_migration() -> None:
+    """The app's default memory limit has room for the migration of users.
+
+    It loads a second copy of the app in the container (`kubectl exec`, see
+    `deployment/README.md`, Server): with one worker, both take about 165 MiB.
+    """
+    resources = _container(_render(), APP)["resources"]
+    assert resources["limits"]["memory"] == "256Mi"
+    assert resources["requests"]["memory"] == "128Mi"
+
+
 def test_gunicorn_values(tmp_path: Path) -> None:
     """Gunicorn's settings can be changed, with further options.
 
