@@ -312,7 +312,9 @@ Otherwise, owners can't grant roles to these users (`400 Bad Request`, code
 such paths by default, see [Gateway API](#gateway-api). If you can't configure a
 proxy accordingly, give the issuer a short `namespace` without slashes; choose it
 before any users are stored or [migrated](#to-app-version-100rc3), as it must not
-change later.
+change later. This only helps if the subjects of the issuer contain no slashes
+themselves, and no subject may start with the namespace and a `|` (for example, no
+subject `login|123` with the namespace `login`), as it would be taken for another user.
 
 ### TLS
 
@@ -1033,7 +1035,9 @@ unless you choose one of these (see [From
 for all changes):
 
 - **Keep the identifiers bare** (recommended for existing releases): give the
-  issuer `namespace: ""` in the values file before you upgrade:
+  issuer `namespace: ""` in the values file before you upgrade, not after users have
+  used the new version (see [Startup warning of bare
+  users](https://cloud-registry.readthedocs.io/en/latest/upgrading/#startup-warning-of-bare-users)):
 
   ```yaml
   config:
@@ -1056,7 +1060,8 @@ for all changes):
       `namespace` without them, so check that your proxies [keep
       them](#encoded-slashes), or choose such a namespace now, and set it in the same
       `helm upgrade` as the new version, not before (1.0.0rc2 applies it, too, so
-      users would lose their roles until the migration). It must not change later.
+      users would lose their roles until the migration). It must not change later, and
+      it has [limits](#encoded-slashes) if subjects contain slashes or `|`.
 
   Then run it (first with `--dry-run`, which only
   counts them; `deploy/cloud-registry` is the app Deployment of the release
@@ -1067,6 +1072,11 @@ for all changes):
   kubectl exec deploy/cloud-registry -n <namespace> -- \
     python -m cloud_registry.namespace_subjects https://login.example.org/oidc/
   ```
+
+  Run it while users don't change roles, accept invitations, or register or delete
+  services. A service deleted meanwhile may still count for the limit of services of
+  its user until the app restarts (`kubectl rollout restart deploy/cloud-registry -n
+  <namespace>`), which corrects the numbers.
 
   `helm rollback` restores the earlier values, too: after the migration,
   use `helm upgrade` with the earlier chart version instead, and give the issuer the

@@ -29,7 +29,7 @@ added, the services they registered (for the [limit of services per
 user](configuration.md#services-per-user)), their display names, and the
 [invitations](access-control.md#invitations) they created or accepted. These then
 no longer match them, so without one of the following, the users lose their roles.
-Choose one before you upgrade:
+Back up the database and choose one before you upgrade:
 
 - **Recommended for existing deployments:** keep the subjects of the issuer
   bare (`namespace: ""`), so that nothing needs to be migrated and user
@@ -77,9 +77,18 @@ Request` (code `unknown-user`), and revoking one `404 Not Found`. Some proxies c
 such paths by default, for example, Envoy Gateway: see [Encoded
 slashes](deployment.md#encoded-slashes) for its settings. If you can't configure a
 proxy accordingly, give the issuer a short `namespace` without slashes (for example,
-`login`). Set it in the same rollout as the new version, not before (1.0.0rc2 applies it,
-too, so users would lose their roles until the migration), and run the migration with it;
-it must not change later. This doesn't concern you if you keep the subjects bare, unless they contain slashes themselves.
+`login`):
+
+- It only helps if the issuer's subjects contain no slashes themselves. If they do, the
+  proxies must keep them in any case, also if you keep the subjects bare: with
+  `https://` merged to `https:/`, a role may even be granted to an identifier that
+  belongs to nobody, without an error.
+- No subject of the issuer may start with the namespace and a `|` (for example, no
+  subject `login|123` with the namespace `login`): the migration would take such a stored
+  user for namespaced already, and the user with the subject `123` would get their roles.
+- Set it in the same rollout as the new version, not before (1.0.0rc2 applies it, too, so
+  users would lose their roles until the migration), and run the migration with it. It
+  must not change later.
 
 ### Startup warning of bare users
 
@@ -91,12 +100,10 @@ with the [permissions API](operations.md#permissions-api)):
 
 - **Bare users** (for example, `user:abc123`), right after the upgrade of a deployment
   that trusted a single issuer without a `namespace`: these users have lost their roles.
-  Either set `namespace: ""` for the issuer and restart the app (what users stored since
-  the upgrade, for example, new services, is namespaced and then no longer matches them:
-  grant these roles again as an admin), or run the app's migration (`python -m
-  cloud_registry.namespace_subjects`, see above). If you ran FOCA's command already, run
-  the app's migration, too, or restore a backup of the database before you keep the
-  subjects bare.
+  Run the app's migration (`python -m cloud_registry.namespace_subjects <namespace>`, see
+  above), also if you ran FOCA's command already. Or, if no user has used the new version
+  yet and you didn't run FOCA's command, set `namespace: ""` for the issuer and restart
+  the app.
 - **Users with the namespace of another issuer** (for example,
   `user:https://login.other.org/|abc123`), which the app no longer trusts, or whose
   `namespace` changed: do neither. `namespace: ""` would take the roles of the users of the
@@ -104,6 +111,17 @@ with the [permissions API](operations.md#permissions-api)):
   Trust the other issuer again with its former namespace, or delete the rules.
 
 If the rules name both, don't run the migration until the second kind is resolved.
+
+**Don't set `namespace: ""` once users have used the new version,** or after either
+command: what is stored with namespaced identifiers since then no longer matches its
+users, and no command turns it back. If you grant the roles again as an admin, the rest
+still doesn't match: the numbers of services that count for the [limit of services per
+user](configuration.md#services-per-user) (users can exceed it), added service types,
+display names, invitations and failed operations. To keep the subjects bare nevertheless,
+stop the app, restore a backup of the database from before the upgrade, and set
+`namespace: ""` before you start the new version again; changes since the backup are
+lost. If you have set it too late already, remove it again and run the migration, which
+namespaces what was stored bare and keeps the rest.
 
 ### Going back
 
@@ -757,7 +775,10 @@ accepted, as their creators seem to be no longer owners):
 
 - **Recommended:** keep the subjects of the issuer trusted so far bare
   (`namespace: ""`), so that nothing needs to be migrated. Its users keep
-  their identifiers, and those of the new issuer are namespaced.
+  their identifiers, and those of the new issuer are namespaced. This is only for
+  subjects that are stored bare: don't set it for an issuer whose users are stored
+  namespaced already (see [Startup warning of bare
+  users](#startup-warning-of-bare-users)).
 - **Otherwise:** after the config change, namespace the stored identifiers
   of the issuer trusted so far with the migration of the image, with the
   app's new config (e.g., in a pod of the app, whose deployment name
@@ -776,21 +797,23 @@ accepted, as their creators seem to be no longer owners):
     python -m cloud_registry.namespace_subjects https://login.example.org/oidc/
   ```
 
-  The argument is the namespace of the issuer trusted so far (by default,
-  the issuer). It must not be what the issuer's subjects start with before a `|` (for
-  example, `auth0` for `auth0|123`): the migration would take these for
-  namespaced already. Its users lack their roles from the rollout until the
-  migration, so run it right after the rollout, while users don't change
-  roles or accept invitations (e.g., announce a short maintenance window):
-  a role granted to a user in between is added to the user's stored one instead of
-  replacing it, roles revoked during the migration may be restored by it, invitations
-  accepted during it may be deleted or stay claimed although their role
-  wasn't granted (create new ones then), and requests that store display
-  names may fail (clients can retry them). Running app instances
-  load the changed rules on their next request. Configured rules that name
-  bare users (`security.access_control.policies`) are counted, but not
-  changed: namespace them in the config. The migration can be run again
-  (namespaced identifiers are kept).
+  The argument is the namespace of the issuer trusted so far (by default, the issuer).
+  It must not be what the issuer's subjects start with before a `|` (for example,
+  `auth0` for `auth0|123`): the migration would take these for namespaced already, and
+  the user with the subject `123` would get their roles. Its users lack their roles from
+  the rollout until the migration, so run it right after the rollout, while users don't
+  change roles, accept invitations, or register or delete services (e.g., announce a
+  short maintenance window): a role granted to a user in between is added to the user's
+  stored one instead of replacing it, roles revoked during the migration may be restored
+  by it, invitations accepted during it may be deleted or stay claimed although their
+  role wasn't granted (create new ones then), and requests that store display names may
+  fail (clients can retry them). A service deleted during the migration may still count
+  for the [limit of services per user](configuration.md#services-per-user) of the user
+  who registered it, until the app restarts, which corrects the numbers (`kubectl
+  rollout restart deploy/cloud-registry`). Running app instances load the changed rules
+  on their next request. Configured rules that name bare users
+  (`security.access_control.policies`) are counted, but not changed: namespace them in
+  the config. The migration can be run again (namespaced identifiers are kept).
 
 ## Stored services
 
