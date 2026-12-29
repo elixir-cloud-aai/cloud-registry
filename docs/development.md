@@ -236,10 +236,10 @@ tag is pushed fails again on re-runs: the release then needs a new patch
 version, with its own citation metadata and notes. Run these checks before
 tagging, therefore. The CI job "Release readiness" runs the pin and
 the notes checks, too, for the version in `CITATION.cff` while it has no
-tag (or its tag is on the checked commit): on pull requests as warnings, on
-pushes to `dev` as errors, which fail
-the CI run that the release workflow requires for the release commit. The
-image scan of the release workflow can still fail after the tag, e.g., on a
+tag (or its tag is on the checked commit): on pull requests and in
+forks (which often lack upstream's later tags) as warnings, on pushes to
+`dev` as errors, which fail the CI run that the release workflow requires
+for the release commit. The image scan of the release workflow can still fail after the tag, e.g., on a
 vulnerability published since CI last scanned the image; the remedy is the
 same.
 
@@ -434,7 +434,7 @@ don't change) or have relative links (see below)
 (`scripts/release_notes.py check`, tested in
 `tests/test_release_notes.py`, which also checks the notes in
 `docs/releases/`), and so does the CI job "Release readiness" on pushes
-(see above). The workflow never changes the notes of an existing release.
+upstream (see above). The workflow never changes the notes of an existing release.
 Relative links, e.g., `../upgrading.md#from-100rc1`, work in the docs built
 from `docs/releases/`, but not in the release body: link the release's docs
 with their full URL, e.g.,
@@ -467,19 +467,24 @@ released chart's default image (`cloudRegistry.image`) is the published
 one (the chart's README still names upstream's default).
 
 To test the release workflow in a fork, set these up there in this order,
-before you push anything to `dev` or a test tag. The CI workflow publishes
-images of `dev`, too, and has no check of the organization:
+before you push anything to `dev` or a test tag:
 
 - the repository variable `DOCKERHUB_ORG`, with a Docker Hub organization or
   user of your own: the release workflow stops at its first step if the variable isn't
   set or is `elixircloud`, so that nothing is pushed to upstream's
-  organization;
+  organization, and the CI workflow then publishes no images of `dev`. The
+  repository `cloud-registry` there must be public, as the scans pull the
+  image without login;
 - the environments `dev-images` and `release`, both with the Docker Hub
   secrets of that organization or user (see above);
-- the repository secret `CODECOV_TOKEN`, of the fork at Codecov: pushes to
-  `dev` fail in CI if the coverage can't be uploaded;
 - GitHub Actions, switched on: the CI workflow must pass for a push of the
   release commit to `dev` of the fork (it pushes an image, too).
+
+The secret `CODECOV_TOKEN` isn't needed: in forks, CI passes if the coverage
+can't be uploaded, reports findings of "Release readiness" as warnings, and
+uploads nothing to code scanning. Forks without a `DOCKERHUB_ORG` of their own
+need no secrets at all: CI builds and scans the image locally, as for pull
+requests.
 
 Then release a version as described above, from `dev` and `main` of the fork:
 the same checks apply (the version in `CITATION.cff`, curated notes, and a
@@ -500,9 +505,9 @@ a job without credentials or signing identity, and only if the scan passes
 attest, sign and tag it, so that the published images are the scanned ones; a
 digest that fails the scan stays untagged and unsigned. The scans fail on
 critical and high vulnerabilities that have a fix, and upload the findings
-that have a fix (all severities) to code scanning (Security tab; not for pull
-requests from forks, nor in the release workflow); findings without a fix
-appear there once a fix is released. The weekly scan also uploads a full
+that have a fix (all severities) to code scanning (Security tab; CI
+not in forks or for pull requests from forks, the release workflow never);
+findings without a fix appear there once a fix is released. The weekly scan also uploads a full
 report, findings without a fix included, as the workflow artifact
 `trivy-report-release-image` of each run (`trivy-report.json` and
 `trivy-report.txt`, a table; Actions tab, workflow "Scan"); it is not
