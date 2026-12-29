@@ -466,15 +466,18 @@ the scan jobs, which have no secrets, know the image name too, and the
 released chart's default image (`cloudRegistry.image`) is the published
 one (the chart's README still names upstream's default).
 
-To test the release workflow in a fork, set these up there before you push a
-test tag:
+To test the release workflow in a fork, set these up there in this order,
+before you push anything to `dev` or a test tag. The CI workflow publishes
+images of `dev`, too, and has no check of the organization:
 
 - the repository variable `DOCKERHUB_ORG`, with a Docker Hub organization or
-  user of your own: the workflow stops at its first step if the variable isn't
+  user of your own: the release workflow stops at its first step if the variable isn't
   set or is `elixircloud`, so that nothing is pushed to upstream's
   organization;
 - the environments `dev-images` and `release`, both with the Docker Hub
   secrets of that organization or user (see above);
+- the repository secret `CODECOV_TOKEN`, of the fork at Codecov: pushes to
+  `dev` fail in CI if the coverage can't be uploaded;
 - GitHub Actions, switched on: the CI workflow must pass for a push of the
   release commit to `dev` of the fork (it pushes an image, too).
 

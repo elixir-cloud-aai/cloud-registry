@@ -2,6 +2,7 @@
 
 import importlib.util
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -9,6 +10,10 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/release_notes.py"
+
+# The commit of `elixir-cloud-aai/.github` whose `publish-release` has the
+# patterns `SHARED_RELATIVE` and `UNFINISHED` (there `RELATIVE` and `TODO`)
+PUBLISH_RELEASE = "dcd7fa1486ed33b3d7f680d00510de71bfbfb82e"
 
 # `scripts/` is not a package, so the script is loaded from its file
 _spec = importlib.util.spec_from_file_location("release_notes", SCRIPT)
@@ -453,3 +458,16 @@ def test_moving_links_as_chart_readme() -> None:
     spec.loader.exec_module(chart_readme)
     assert release_notes.UNVERSIONED.pattern == chart_readme.UNVERSIONED.pattern
     assert release_notes.UNVERSIONED.flags == chart_readme.UNVERSIONED.flags
+
+
+def test_shared_patterns_of_pinned_action() -> None:
+    """The copied patterns are those of the pinned `publish-release`.
+
+    If this fails, the pin was bumped: compare what
+    `actions/publish-release/publish.py` rejects at the new commit with
+    `scripts/release_notes.py`, then set `PUBLISH_RELEASE` to that commit.
+    Otherwise, notes could pass CI and fail once the tag exists.
+    """
+    workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+    pins = re.findall(r"/actions/publish-release@(\w+)", workflow)
+    assert set(pins) == {PUBLISH_RELEASE}

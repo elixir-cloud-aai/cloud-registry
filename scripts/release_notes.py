@@ -135,8 +135,8 @@ RELATIVE_LINK = (
     " them; link the release's docs with their URL (https://.../en/vX.Y.Z/...)"
 )
 # What `publish-release` takes for relative links in a line, also other text
-# (e.g., `data-src="..."`, `?src=...`): its pattern `RELATIVE`, copied; compare
-# it when its pin in the release workflow is bumped
+# (e.g., `data-src="..."`, `?src=...`): its pattern `RELATIVE`, copied from
+# the pinned commit (the tests fail when the pin moves, to compare it)
 _NO_SCHEME = r"(?:<|(?!<))(?![a-z][a-z0-9+.-]*:)"
 SHARED_RELATIVE = re.compile(
     rf"\]\([ \t]*{_NO_SCHEME}[^)\s<>]"
