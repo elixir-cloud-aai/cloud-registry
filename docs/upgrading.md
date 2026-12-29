@@ -26,10 +26,10 @@ example, `https://login.example.org/oidc/|abc123` instead of `abc123`. Before, a
 deployment that trusts a single issuer stored its users bare: their roles on
 services, roles granted via the permissions API, the service types they
 added, the services they registered (for the [limit of services per
-user](configuration.md#services-per-user)), their display names, the
-[invitations](access-control.md#invitations) they created or accepted, and
-their [failed operations](api.md#failed-operations). These then no longer
-match them. Choose one of these before you upgrade:
+user](configuration.md#services-per-user)), their display names, and the
+[invitations](access-control.md#invitations) they created or accepted. These then
+no longer match them, so without one of the following, the users lose their roles.
+Choose one before you upgrade:
 
 - **Recommended for existing deployments:** keep the subjects of the issuer
   bare (`namespace: ""`), so that nothing needs to be migrated and user
@@ -49,20 +49,62 @@ match them. Choose one of these before you upgrade:
   issuers](#several-token-issuers) (`python -m
   cloud_registry.namespace_subjects <namespace>`; the argument is the
   namespace, by default the issuer). Users who gave owners their identifier
-  (`userId` of `GET /me`) must give the namespaced one from then on. Choose
+  (`userId` of `GET /me`) must give the namespaced one from then on. Before you
+  upgrade, prepare for the [memory](#memory-for-the-migration) and the
+  [slashes](#slashes-in-user-identifiers) that this needs (see below). Choose
   this if subjects of the issuer contain `|` (for example, `auth0|123`) and you
   may trust a second issuer later: FOCA then refuses such subjects if they are
   bare (`401 Unauthorized`).
 
-If bare users are stored while the issuer namespaces its subjects, FOCA warns on
-startup and suggests its command `foca namespace-subjects`. Use the app's
-migration instead: FOCA's command only rewrites the roles, not the other stored
-users listed above. If you ran it already, run the app's migration, too.
+### Memory for the migration
+
+The migration, also with `--dry-run`, loads the app a second time in the app's
+container: about 165 MiB in total with one Gunicorn worker (measured: 95 MiB for the
+app alone, at most 163 MiB with the migration). It needs a memory limit of at least
+256 MiB, which is the new default of the Helm chart (before, 128 MiB). If you set
+`cloudRegistry.resources` yourself, or don't use the chart, raise the limit before you
+upgrade; with less, the migration or the app may be stopped for lack of memory, also
+in a dry run. If that happens, raise the limit and run the migration again: it keeps
+what it has namespaced already.
+
+### Slashes in user identifiers
+
+By default, namespaced identifiers contain the URL of the issuer, and so do the paths
+in which owners name users (`/services/{serviceId}/permissions/users/{userId}`). All
+proxies in front of the app must pass encoded slashes (`%2F`) on unchanged and must
+not merge adjacent slashes; otherwise, granting a role to these users returns `400 Bad
+Request` (code `unknown-user`), and revoking one `404 Not Found`. Some proxies change
+such paths by default, for example, Envoy Gateway: see [Encoded
+slashes](deployment.md#encoded-slashes) for its settings. If you can't configure a
+proxy accordingly, give the issuer a short `namespace` without slashes (for example,
+`login`) before you upgrade and migrate, as it must not change later. This doesn't
+concern you if you keep the subjects bare, unless they contain slashes themselves.
+
+### Startup warning of bare users
+
+If the app logs the warning "Stored policy rules name users without the namespace of a
+trusted issuer", bare users are stored while the issuer namespaces its subjects:
+these users have lost their roles. The warning is FOCA's and suggests its command
+`foca namespace-subjects`. **Don't use that command:** it only rewrites the roles, not
+the other stored users listed above. Instead:
+
+- to keep the subjects bare, set `namespace: ""` for the issuer and restart the app
+  (what users stored since the upgrade, for example, new services, is namespaced, and
+  then no longer matches them: grant these roles again as an admin);
+- to namespace them, run the app's migration (`python -m
+  cloud_registry.namespace_subjects`, see above).
+
+If you ran FOCA's command already, run the app's migration, too, or restore a
+backup of the database before you keep the subjects bare.
+
+### Going back
 
 Before you go back to an earlier version after the migration, set `namespace:
 https://login.example.org/oidc/` (the namespace that you migrated to) for the
 issuer: earlier versions keep the subjects of a single issuer bare unless it has
 a `namespace`, so that all users would lose their roles.
+
+### Other changes of FOCA
 
 Also check:
 
@@ -91,13 +133,32 @@ Also check:
   parameters and fields with a `pattern` ending in `$`, for example, page tokens
   (`pageToken`), whose `detail` is now FOCA's.
 
+### Image
+
 The image no longer has these findings of the FOCA 0.22.0 base image, all of them
 fixed in its Debian packages: CVE-2026-124851 (`libzstd1`), CVE-2026-136270
 (glibc), CVE-2026-107494 and CVE-2026-124709 (OpenSSL), and CVE-2026-150246
-(shadow-utils). It also has wcmatch 13.0.2, which fixes CVE-2026-141598. The size limit of request bodies
-(`server.max_content_length`, 1 MiB) stays as it is.
+(shadow-utils). It also has wcmatch 13.0.2, which fixes CVE-2026-141598.
 
-**Sync now:** [syncs that users start](api.md#synced-services) (`PUT
+### Requests
+
+The size limit of request bodies (`server.max_content_length`, 1 MiB) stays as it is.
+The image now has Gunicorn 27 (from 26), which rejects some requests with `400 Bad
+Request` that it accepted before:
+
+- Paths with raw non-ASCII characters: clients must percent-encode user identifiers
+  and groups in paths (for example, with `encodeURIComponent()`), as URLs require.
+- Requests with a `Transfer-Encoding` that doesn't end with `chunked`, for example,
+  `identity`: clients must not send it.
+
+After a `413 Content Too Large`, the connection is often closed, although the response
+doesn't announce it, so the next request of a client that reuses the connection can fail:
+send it again on a new connection (see
+[foca#897](https://github.com/elixir-cloud-aai/foca/issues/897)).
+
+### Sync now
+
+[Syncs that users start](api.md#synced-services) (`PUT
 /services/{serviceId}/sync`) fetch each service at most once a minute; sooner,
 they return `429 Too Many Requests` with `Retry-After`, without a fetch. Clients
 that offer "sync now" should say when to try again. The time of the last one per
@@ -108,13 +169,30 @@ it hold from the start, upgrade with the app scaled to 0 replicas. The minute,
 like the other limits and the claims of syncs, relies on the clocks of the
 replicas being in sync (e.g., NTP, as on Kubernetes nodes).
 
-**Failed operations:** failed imports, registrations, updates and syncs are recorded
-in the new collection `failures` and listed by [`GET
-/failures`](api.md#failed-operations), for admins, owners and the users who acted.
-The app creates the collection on startup, with a TTL index that removes failures
-after 30 days (`custom.endpoints.services.failures.keep_days`, see [Failed
-operations](configuration.md#failed-operations)), and the rule `list-failures` lets
-authenticated users list them. Nothing to do.
+### Failed operations
+
+Failed imports, registrations, updates and syncs are recorded in the new collection
+`failures` and listed by [`GET /failures`](api.md#failed-operations), for admins, owners
+and the users who acted. The app creates the collection on startup, with a TTL index
+that removes failures after 30 days
+(`custom.endpoints.services.failures.keep_days`, see [Failed
+operations](configuration.md#failed-operations)). They name the users who acted, so check
+the default against your privacy statement.
+
+The new rule `list-failures` lets authenticated users list failures:
+
+- Overlays that give `security.access_control.policies` as a list replace all rules of the
+  base config, so add the rule, or `GET /failures` returns `403 Forbidden` to all but
+  admins:
+
+    ```yaml
+    - [p, "*", /ga4gh/registry/v1/failures, GET]
+    ```
+
+- Each instance of the app stores its configured rules when it starts, in place of those
+  stored before. So if an instance of 1.0.0rc2 restarts during a rolling upgrade, it removes
+  the rule for all instances, until the next one of this version starts. To rule that out,
+  upgrade with the app scaled to 0 replicas, or restart the app once after the rollout.
 
 ## From 1.0.0rc1
 

@@ -2,8 +2,9 @@
 
 Users enter the address of the service info of a service
 (`POST /services/import`); the app fetches it, and returns the values for a
-registration, which they can edit and register (`POST /services`). Nothing is
-stored. The address must be the one of the service: `{url}/service-info`.
+registration, which they can edit and register (`POST /services`). No service is
+stored, but failed imports are recorded (cf. `record_failure()`). The address must be
+the one of the service: `{url}/service-info`.
 
 The app fetches addresses that users choose, so the fetch is limited (cf.
 `cloud_registry.safe_fetch`): only public addresses, unless the deployment
