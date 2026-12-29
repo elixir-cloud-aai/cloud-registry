@@ -3,7 +3,12 @@
 # Docker Compose, scan the Docker image for known vulnerabilities, and, on
 # pushes, push the Docker image by digest (with SBOM and provenance
 # attestations), scan exactly that digest, then attest, sign (Sigstore) and
-# tag it. The gate `passed` ("CI passed") is the only required check. No
+# tag it. Forks, which have none of the secrets, run the same checks without
+# publishing, unless they set the repository variable `DOCKERHUB_ORG` to a
+# Docker Hub organization of their own; in no fork do Codecov errors or the
+# findings of `readiness` fail the run, or findings go to code scanning.
+# `github.repository_owner == 'elixir-cloud-aai'` marks runs of the upstream
+# repository. The gate `passed` ("CI passed") is the only required check. No
 # `paths:` filters, so that the gate always reports; skip jobs with `if:`
 # instead (and allow the skip in the gate). Runs also when a pull request is
 # edited, so that the title check follows the title; all jobs run then, as a
@@ -26,6 +31,11 @@ permissions:
 # secrets, scans the image that is published
 env:
   IMAGE_NAME: docker.io/${{ vars.DOCKERHUB_ORG || 'elixircloud' }}/cloud-registry
+  # "true" if this run publishes the image: pushes to this repository, or to
+  # a fork that sets `DOCKERHUB_ORG` to another organization than upstream's
+  # (comparisons ignore case). Jobs' `if:` can't read `env`, so `push` and
+  # `publish` repeat the expression (`tests/test_workflows.py`)
+  PUBLISH: ${{ github.event_name == 'push' && (github.repository_owner == 'elixir-cloud-aai' || (vars.DOCKERHUB_ORG != '' && vars.DOCKERHUB_ORG != 'elixircloud')) }}
 
 # Only a new head commit of a pull request cancels its runs in progress
 # (action `synchronize`, first attempt); runs for other actions and reruns
@@ -197,15 +207,16 @@ jobs:
         run: |
           coverage run --source cloud_registry,scripts -m pytest -W ignore::DeprecationWarning
           coverage xml
-      # Upload errors fail the workflow only on pushes, because pull requests
-      # from forks and Dependabot get no access to the Codecov token
+      # Upload errors fail the workflow only on pushes to the upstream
+      # repository, because pull requests from forks and Dependabot get no
+      # access to the Codecov token, and forks have none
       - name: Submit Report to Codecov
         if: ${{ matrix.uri == '' }}
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ./coverage.xml
-          fail_ci_if_error: ${{ github.event_name == 'push' }}
+          fail_ci_if_error: ${{ github.event_name == 'push' && github.repository_owner == 'elixir-cloud-aai' }}
           verbose: true
       # Fails instead of falling back to mongomock if the URI is missing
       - name: Run tests against MongoDB
@@ -289,9 +300,9 @@ jobs:
   # immutable tag exists: for the version in `CITATION.cff` (set before a
   # release, see "Versioning and releases" in `docs/development.md`) while
   # it has no tag, or its tag is on this commit. Not needed for publishing;
-  # on pull requests, findings are warnings (so that they don't fail the
-  # gate). On pushes, findings fail the run, which the release workflow
-  # requires to pass for the release commit
+  # on pull requests and in forks, findings are warnings (so that they don't
+  # fail the gate). On pushes to the upstream repository, findings fail the
+  # run, which the release workflow requires to pass for the release commit
   readiness:
     name: Release readiness
     runs-on: ubuntu-latest
@@ -306,10 +317,13 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
+      # In forks, findings are warnings too: forks often lack the upstream
+      # repository's later tags, so released versions would look unreleased
       - name: Check pins and release notes
         env:
           EVENT: ${{ github.event_name }}
           SHA: ${{ github.sha }}
+          UPSTREAM: ${{ github.repository_owner == 'elixir-cloud-aai' }}
         run: |
           version="$(sed -En "s/^version:[[:space:]]*[\"']?([0-9A-Za-z.+-]+)[\"']?[[:space:]]*(#.*)?$/\1/p" CITATION.cff)"
           if [[ -z "${version}" ]]; then
@@ -325,7 +339,7 @@ jobs:
               exit 0
           fi
           level=error
-          if [[ "${EVENT}" == "pull_request" ]]; then
+          if [[ "${EVENT}" == "pull_request" || "${UPSTREAM}" != "true" ]]; then
               level=warning
           fi
           status=0
@@ -481,17 +495,18 @@ jobs:
       - name: Show app logs
         if: failure()
         run: docker compose logs
-  # On pushes, builds the image once and pushes it by digest only (untagged,
-  # with SBOM and provenance attestations, `mode=max`), for `scan` to scan and
-  # `publish` to sign and tag, as in `release.yml`. Runs alongside the tests,
-  # so that the scan starts early; digests of runs that fail (or fail the
-  # scan) are never signed or tagged, but stay on Docker Hub, untagged
-  # (pullable by digest only)
+  # Where `PUBLISH` is "true", builds the image once and pushes it by digest
+  # only (untagged, with SBOM and provenance attestations, `mode=max`), for
+  # `scan` to scan and `publish` to sign and tag, as in `release.yml`. Runs
+  # alongside the tests, so that the scan starts early; digests of runs that
+  # fail (or fail the scan) are never signed or tagged, but stay on Docker
+  # Hub, untagged (pullable by digest only)
   push:
     name: Push image
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    if: ${{ github.event_name == 'push' }}
+    # The same expression as `PUBLISH` (`tests/test_workflows.py`)
+    if: ${{ github.event_name == 'push' && (github.repository_owner == 'elixir-cloud-aai' || (vars.DOCKERHUB_ORG != '' && vars.DOCKERHUB_ORG != 'elixircloud')) }}
     # Docker Hub secrets; the environment only allows branch `dev`
     environment: dev-images
     permissions:
@@ -568,21 +583,23 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           build-args: SETUPTOOLS_SCM_PRETEND_VERSION=${{ steps.version.outputs.version }}
   # Scans the image with Trivy (shared action
-  # `elixir-cloud-aai/.github/actions/scan-image`): for pull requests a local
-  # build, for pushes exactly the digest pushed by `push` (`<image>@<digest>`;
-  # public, so pulling it needs no login), in a job without credentials or
-  # signing permissions, as the Trivy action resolves the Trivy binary from a
-  # mutable tag. The findings that have a fix are uploaded to code scanning
-  # (not for pull requests from forks, whose token cannot write them), and
-  # the job fails on critical and high vulnerabilities that have a fix.
-  # Accepted findings are listed, with a reason and an expiry date, in
+  # `elixir-cloud-aai/.github/actions/scan-image`): where `push` runs
+  # (`PUBLISH`), exactly the digest that it pushed (`<image>@<digest>`;
+  # public, so pulling it needs no login), otherwise a local build, in a job
+  # without credentials or signing permissions, as the Trivy action resolves
+  # the Trivy binary from a mutable tag. The findings that have a fix are
+  # uploaded to code scanning of the upstream repository (not in forks, nor
+  # for pull requests from forks, whose token cannot write them), and the job
+  # fails on critical and high vulnerabilities that have a fix. Accepted
+  # findings are listed, with a reason and an expiry date, in
   # `.trivyignore.yaml`. The release workflow scans the release image the
   # same way (`release.yml`), and `latest` is scanned weekly (`scan.yml`)
   scan:
     name: Scan image
-    # For pull requests, `push` is skipped
+    # `push` is skipped (by its own `if:` only, as it needs no other job)
+    # where `PUBLISH` is "false"; a failed or cancelled push skips the scan
     needs: push
-    if: ${{ !cancelled() && (github.event_name == 'pull_request' || needs.push.result == 'success') }}
+    if: ${{ !cancelled() && contains(fromJSON('["success", "skipped"]'), needs.push.result) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -594,10 +611,10 @@ jobs:
         with:
           persist-credentials: false
       - name: Set up Docker Buildx
-        if: ${{ github.event_name != 'push' }}
+        if: ${{ env.PUBLISH != 'true' }}
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Build image
-        if: ${{ github.event_name != 'push' }}
+        if: ${{ env.PUBLISH != 'true' }}
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
@@ -610,10 +627,9 @@ jobs:
       - name: Determine image
         id: image
         env:
-          EVENT_NAME: ${{ github.event_name }}
           DIGEST: ${{ needs.push.outputs.digest }}
         run: |
-          if [[ "${EVENT_NAME}" != "push" ]]; then
+          if [[ "${PUBLISH}" != "true" ]]; then
             echo "image=${IMAGE_NAME}:scan" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -627,7 +643,7 @@ jobs:
         with:
           image: ${{ steps.image.outputs.image }}
           category: image
-          upload: ${{ github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository }}
+          upload: ${{ github.repository_owner == 'elixir-cloud-aai' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
   # Attests the build provenance of the scanned digest (GitHub artifact
   # attestation, also pushed to the registry), signs it with Sigstore keyless
   # signing (`cosign`, via the workflow's OIDC token) and only then tags
@@ -637,7 +653,8 @@ jobs:
     name: Publish image
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    if: ${{ github.event_name == 'push' }}
+    # The same expression as `PUBLISH` (`tests/test_workflows.py`)
+    if: ${{ github.event_name == 'push' && (github.repository_owner == 'elixir-cloud-aai' || (vars.DOCKERHUB_ORG != '' && vars.DOCKERHUB_ORG != 'elixircloud')) }}
     needs: [lint, test, chart, docs, smoke, push, scan]
     # Docker Hub secrets; the environment only allows branch `dev`
     environment: dev-images
@@ -717,9 +734,10 @@ jobs:
             fi
           done
   # The only required check: passes if every other job passed, or was skipped
-  # where that is intended: `push` and `publish` on pull requests (they run
-  # on pushes only). Any other result (failure, cancelled, or an unintended
-  # skip) fails it. Add every new job to `needs`
+  # where that is intended: `title` (pushes, Dependabot), `push` and
+  # `publish` where `PUBLISH` is "false" (pull requests, and forks without a
+  # `DOCKERHUB_ORG` of their own). Any other result (failure, cancelled, or an
+  # unintended skip) fails it. Add every new job to `needs`
   passed:
     name: CI passed
     runs-on: ubuntu-latest
@@ -733,5 +751,5 @@ jobs:
         with:
           needs: ${{ toJSON(needs) }}
           # `title` is skipped on purpose on pushes and for Dependabot, `push`
-          # and `publish` on pull requests only
-          allow-skipped: ${{ github.event_name == 'pull_request' && 'title push publish' || 'title' }}
+          # and `publish` where `PUBLISH` is "false" only
+          allow-skipped: ${{ env.PUBLISH == 'false' && 'title push publish' || 'title' }}

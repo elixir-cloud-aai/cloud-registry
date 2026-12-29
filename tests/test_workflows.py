@@ -19,6 +19,8 @@ import yaml
 ROOT = Path(__file__).parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
 GATE = "passed"
+# The owner of the upstream repository
+UPSTREAM = "elixir-cloud-aai"
 # The last release signed by the release workflow before its file was renamed
 # from `release.yaml` to `release.yml`
 LAST_RELEASE_YAML = Version("0.4.0")
@@ -210,14 +212,178 @@ def test_gate_uses_shared_action() -> None:
     """The gate of `ci.yml` uses the shared `gate` action.
 
     It passes the results of all needed jobs and allows `title` to be
-    skipped, and `push` and `publish` on pull requests only.
+    skipped, and `push` and `publish` only where `PUBLISH` is "false".
     """
     (step,) = _load(WORKFLOWS / "ci.yml")["jobs"][GATE]["steps"]
     assert step["uses"].startswith("elixir-cloud-aai/.github/actions/gate@")
     assert step["with"]["needs"] == "${{ toJSON(needs) }}"
     assert step["with"]["allow-skipped"] == (
-        "${{ github.event_name == 'pull_request' && 'title push publish' || 'title' }}"
+        "${{ env.PUBLISH == 'false' && 'title push publish' || 'title' }}"
     )
+
+
+def _holds(expression: str, contexts: dict[str, str]) -> bool:
+    """Evaluate a condition of a workflow with Bash.
+
+    For comparisons of strings, combined with `&&`, `||` and parentheses,
+    GitHub's expressions read like those of Bash's `[[ ]]`. Both compare
+    without regard to case (in Bash with `nocasematch`).
+
+    Args:
+        expression: The expression, with its `${{ }}`.
+        contexts: The values of the contexts (e.g., `github.event_name`) that
+            the expression uses.
+
+    Returns:
+        Whether the condition holds.
+    """
+    bash = shutil.which("bash")
+    assert bash
+    condition = expression.removeprefix("${{").removesuffix("}}")
+    names = sorted(contexts, key=len, reverse=True)
+    condition = re.sub(
+        "|".join(re.escape(name) for name in names),
+        lambda match: shlex.quote(contexts[match.group()]),
+        condition,
+    )
+    # No context is left without a value
+    assert not re.search(r"\b(github|vars|env|needs)\.", condition), condition
+    result = subprocess.run(  # noqa: S603 (fixed arguments, no shell)
+        [bash, "-c", f"shopt -s nocasematch; [[ {condition} ]]"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode in (0, 1), result.stderr
+    return result.returncode == 0
+
+
+@pytest.mark.parametrize(
+    ("event", "owner", "org", "publishes"),
+    [
+        pytest.param("push", UPSTREAM, "", True, id="upstream"),
+        pytest.param("push", UPSTREAM, "elixircloud", True, id="upstream-set"),
+        pytest.param("push", "someone", "", False, id="fork-unset"),
+        pytest.param("push", "someone", "elixircloud", False, id="fork-upstream-org"),
+        pytest.param("push", "someone", "ElixirCloud", False, id="fork-org-case"),
+        pytest.param("push", "someone", "someone", True, id="fork"),
+        pytest.param("pull_request", UPSTREAM, "", False, id="pull-request"),
+        pytest.param("pull_request", "someone", "someone", False, id="fork-pr"),
+    ],
+)
+def test_publish_condition(event: str, owner: str, org: str, publishes: bool) -> None:
+    """Images of `dev` are published upstream, or to a fork's own organization.
+
+    Args:
+        event: The event of the run.
+        owner: The owner of the repository.
+        org: The repository variable `DOCKERHUB_ORG` (empty if not set).
+        publishes: Whether the run publishes the image.
+    """
+    contexts = {
+        "github.event_name": event,
+        "github.repository_owner": owner,
+        "vars.DOCKERHUB_ORG": org,
+    }
+    publish = _load(WORKFLOWS / "ci.yml")["env"]["PUBLISH"]
+    assert _holds(publish, contexts) == publishes
+
+
+def test_publish_jobs() -> None:
+    """`push` and `publish` run exactly where `PUBLISH` of `ci.yml` is "true".
+
+    The gate allows them to be skipped only where `PUBLISH` is "false"
+    (`test_gate_uses_shared_action`), and `scan` builds the image itself
+    there, so they must agree.
+    """
+    workflow = _load(WORKFLOWS / "ci.yml")
+    publish = workflow["env"]["PUBLISH"]
+    jobs = workflow["jobs"]
+    assert jobs["push"]["if"] == publish
+    assert jobs["publish"]["if"] == publish
+    scan = jobs["scan"]
+    # Runs if `push` was skipped, not if it failed
+    assert scan["if"] == (
+        "${{ !cancelled() && "
+        'contains(fromJSON(\'["success", "skipped"]\'), needs.push.result) }}'
+    )
+    steps = {step["name"]: step for step in scan["steps"]}
+    assert steps["Set up Docker Buildx"]["if"] == "${{ env.PUBLISH != 'true' }}"
+    assert steps["Build image"]["if"] == "${{ env.PUBLISH != 'true' }}"
+
+
+@pytest.mark.parametrize(
+    ("publish", "digest", "image"),
+    [
+        pytest.param("true", DIGEST, f"@{DIGEST}", id="pushed"),
+        pytest.param("true", "", None, id="no-digest"),
+        pytest.param("false", "", ":scan", id="local"),
+    ],
+)
+def test_scan_image_runs(
+    tmp_path: Path, publish: str, digest: str, image: str | None
+) -> None:
+    """CI scans the pushed digest, or the local build if none is pushed.
+
+    Args:
+        tmp_path: The working directory of the step.
+        publish: `PUBLISH` of the run.
+        digest: The digest that `push` pushed (empty if it was skipped).
+        image: The end of the image's reference, or `None` if the step fails.
+    """
+    output = tmp_path / "output"
+    output.touch()
+    name = "docker.io/someone/cloud-registry"
+    result = _run_step(
+        "scan",
+        "Determine image",
+        tmp_path,
+        {
+            "PUBLISH": publish,
+            "DIGEST": digest,
+            "IMAGE_NAME": name,
+            "GITHUB_OUTPUT": str(output),
+        },
+        workflow="ci.yml",
+    )
+    assert (result.returncode == 0) == (image is not None), result.stdout
+    assert output.read_text() == (f"image={name}{image}\n" if image else "")
+
+
+@pytest.mark.parametrize(
+    ("event", "owner", "head", "codecov", "code_scanning"),
+    [
+        pytest.param("push", UPSTREAM, "", True, True, id="upstream"),
+        pytest.param("push", "someone", "", False, False, id="fork"),
+        pytest.param("pull_request", UPSTREAM, UPSTREAM, False, True, id="pr"),
+        pytest.param("pull_request", UPSTREAM, "someone", False, False, id="pr-fork"),
+        pytest.param("pull_request", "someone", "someone", False, False, id="fork-pr"),
+    ],
+)
+def test_upstream_uploads(
+    event: str, owner: str, head: str, codecov: bool, code_scanning: bool
+) -> None:
+    """Forks need no Codecov token and no code scanning.
+
+    Args:
+        event: The event of the run.
+        owner: The owner of the repository.
+        head: The owner of the head repository of a pull request.
+        codecov: Whether Codecov errors fail the run.
+        code_scanning: Whether findings are uploaded to code scanning.
+    """
+    jobs = _load(WORKFLOWS / "ci.yml")["jobs"]
+    contexts = {
+        "github.event_name": event,
+        "github.repository_owner": owner,
+        "github.repository": f"{owner}/cloud-registry",
+        "github.event.pull_request.head.repo.full_name": f"{head}/cloud-registry",
+    }
+    steps = {step["name"]: step for step in jobs["test"]["steps"]}
+    fail = steps["Submit Report to Codecov"]["with"]["fail_ci_if_error"]
+    assert _holds(fail, contexts) == codecov
+    steps = {step["name"]: step for step in jobs["scan"]["steps"]}
+    assert _holds(steps["Scan image"]["with"]["upload"], contexts) == code_scanning
 
 
 def test_title_job() -> None:
@@ -490,7 +656,14 @@ def test_release_notes_check_runs(
         assert message in output
 
 
-@pytest.mark.parametrize("event", ["push", "pull_request"])
+@pytest.mark.parametrize(
+    ("event", "upstream", "fails"),
+    [
+        pytest.param("push", "true", True, id="push"),
+        pytest.param("push", "false", False, id="push-fork"),
+        pytest.param("pull_request", "true", False, id="pull-request"),
+    ],
+)
 @pytest.mark.parametrize(
     ("notes", "message"),
     [
@@ -501,15 +674,24 @@ def test_release_notes_check_runs(
     ],
 )
 def test_readiness_notes_check_runs(
-    tmp_path: Path, event: str, notes: str | None, message: str | None
+    tmp_path: Path,
+    event: str,
+    upstream: str,
+    fails: bool,
+    notes: str | None,
+    message: str | None,
 ) -> None:
     """CI finds notes that the release would reject, before the tag exists.
 
-    Findings are warnings on pull requests, and errors on pushes.
+    Findings are errors on pushes upstream, and warnings on pull requests and
+    in forks.
 
     Args:
         tmp_path: The working directory of the step.
         event: The event of the run.
+        upstream: Whether the repository is upstream's, as the expression
+            of the step yields it.
+        fails: Whether findings fail the run.
         notes: The curated notes of the version in `CITATION.cff`, if any.
         message: Part of the finding, or `None` if the notes pass.
     """
@@ -525,20 +707,27 @@ def test_readiness_notes_check_runs(
         "readiness",
         "Check pins and release notes",
         tmp_path,
-        {"EVENT": event, "SHA": "a" * 40},
+        {"EVENT": event, "SHA": "a" * 40, "UPSTREAM": upstream},
         # No tag of the version (`git ls-remote`)
         {"python": f'exec "{sys.executable}" "$@"', "git": "true"},
         workflow="ci.yml",
     )
     output = result.stdout + result.stderr
-    assert (result.returncode == 0) == (message is None or event != "push"), output
+    assert (result.returncode == 0) == (message is None or not fails), output
     findings = [line for line in output.splitlines() if line.startswith("::")]
     if message is None:
         assert findings == []
     else:
         (finding,) = findings
-        assert finding.startswith("::error" if event == "push" else "::warning")
+        assert finding.startswith("::error" if fails else "::warning")
         assert message in finding
+
+
+def test_readiness_upstream() -> None:
+    """The readiness check tells upstream and forks apart by the owner."""
+    steps = _load(WORKFLOWS / "ci.yml")["jobs"]["readiness"]["steps"]
+    env = {step["name"]: step for step in steps}["Check pins and release notes"]["env"]
+    assert env["UPSTREAM"] == "${{ github.repository_owner == 'elixir-cloud-aai' }}"
 
 
 def test_release_jobs_order() -> None:
