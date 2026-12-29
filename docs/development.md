@@ -239,9 +239,9 @@ the notes checks, too, for the version in `CITATION.cff` while it has no
 tag (or its tag is on the checked commit): on pull requests and in
 forks (which often lack upstream's later tags) as warnings, on pushes to
 `dev` as errors, which fail the CI run that the release workflow requires
-for the release commit. The image scan of the release workflow can still fail after the tag, e.g., on a
-vulnerability published since CI last scanned the image; the remedy is the
-same.
+for the release commit. The image scan of the release workflow can still fail
+after the tag, for example, on a vulnerability published since CI last scanned
+the image; the remedy is the same.
 
 The tag must be annotated and signed (`git tag -s`), with a key that GitHub can
 verify (added to the tagger's GitHub account). The [release
@@ -434,7 +434,8 @@ don't change) or have relative links (see below)
 (`scripts/release_notes.py check`, tested in
 `tests/test_release_notes.py`, which also checks the notes in
 `docs/releases/`), and so does the CI job "Release readiness" on pushes
-upstream (see above). The workflow never changes the notes of an existing release.
+upstream (see above). The workflow never changes the notes of an existing
+release.
 Relative links, e.g., `../upgrading.md#from-100rc1`, work in the docs built
 from `docs/releases/`, but not in the release body: link the release's docs
 with their full URL, e.g.,
@@ -507,8 +508,8 @@ digest that fails the scan stays untagged and unsigned. The scans fail on
 critical and high vulnerabilities that have a fix, and upload the findings
 that have a fix (all severities) to code scanning (Security tab; CI
 not in forks or for pull requests from forks, the release workflow never);
-findings without a fix appear there once a fix is released. The weekly scan also uploads a full
-report, findings without a fix included, as the workflow artifact
+findings without a fix appear there once a fix is released. The weekly scan
+also uploads a full report, findings without a fix included, as the workflow artifact
 `trivy-report-release-image` of each run (`trivy-report.json` and
 `trivy-report.txt`, a table; Actions tab, workflow "Scan"); it is not
 uploaded to code scanning. Accepted findings are left out of all results. To
